@@ -2932,6 +2932,7 @@ dependencies = [
  "tracing",
  "url",
  "winapi-util",
+ "windows-sys 0.60.2",
  "zip",
 ]
 

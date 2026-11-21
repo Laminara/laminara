@@ -1,3 +1,4 @@
+pub mod lifecycle;
 pub mod profile;
 
 use std::io::Read;
@@ -91,6 +92,8 @@ pub(crate) fn game_command(input: &LaunchInputs) -> Result<tokio::process::Comma
     });
     let mut command = crate::process::async_command(&argv[0]);
     command.args(&argv[1..]).current_dir(game_dir);
+    // Игра не переживает лаунчер: ни закрытие окна, ни панику, ни SIGKILL.
+    lifecycle::configure(&mut command);
     Ok(command)
 }
 
