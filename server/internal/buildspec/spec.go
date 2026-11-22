@@ -118,7 +118,7 @@ func (s *Spec) Validate() error {
 		}
 		seen[name] = true
 	}
-	allowed := []string{"serverAddress", "userWritable", "enforced", "jvmArgs", "gameArgs", "classpath", "classpathExclude", "mainClass", "features"}
+	allowed := []string{"serverAddress", "userWritable", "enforced", "verifyExclusion", "liveVerify", "jvmArgs", "gameArgs", "classpath", "classpathExclude", "mainClass", "features"}
 	for target, version := range s.RuntimeVersions {
 		if !seen[target] || strings.TrimSpace(version) == "" || version == "latest" {
 			return errors.New("runtimeVersions задаёт точную версию Java для выбранной платформы")
