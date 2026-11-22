@@ -125,7 +125,54 @@ pub(crate) fn validate_manifest_path(path: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// Проверяет шаблон группы: относительный путь, безопасные сегменты,
+/// глобы `*`/`**` и суффикс `/` разрешены.
+pub(crate) fn validate_pattern(kind: &str, pattern: &str) -> Result<(), CoreError> {
+    let trimmed = pattern.trim();
+    let reject = |reason: String| Err(CoreError::Sync(format!("{kind}: {reason}: {pattern:?}")));
+    if trimmed.is_empty() {
+        return reject("пустой шаблон".into());
+    }
+    if trimmed != pattern {
+        return reject("пробелы по краям".into());
+    }
+    if trimmed.starts_with('/')
+        || trimmed.contains(['\\', ':'])
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return reject("недопустимые символы".into());
+    }
+    for segment in trimmed.strip_suffix('/').unwrap_or(trimmed).split('/') {
+        if segment.is_empty() || segment == "." || segment == ".." {
+            return reject("недопустимый сегмент".into());
+        }
+    }
+    let upper = trimmed.to_uppercase();
+    if upper == ".LAMINARA" || upper.starts_with(".LAMINARA") {
+        return reject("шаблон задаёт клиентское состояние лаунчера".into());
+    }
+    if upper.split('/').next().unwrap_or("").starts_with("LAMINARA.") {
+        return reject("шаблон задаёт клиентское состояние лаунчера".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_patterns(kind: &str, patterns: &[String]) -> Result<(), CoreError> {
+    let mut seen = HashSet::new();
+    for pattern in patterns {
+        validate_pattern(kind, pattern)?;
+        if !seen.insert(pattern.clone()) {
+            return Err(CoreError::Sync(format!(
+                "{kind}: шаблон {pattern:?} повторяется"
+            )));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn validate(manifest: &Manifest) -> Result<(), CoreError> {
+    validate_patterns("verifyExclusion", &manifest.verify_exclusion)?;
+    validate_patterns("liveVerify", &manifest.live_verify)?;
     let mut paths = HashSet::new();
     let mut objects = HashMap::new();
     let mut total = 0u64;
@@ -184,6 +231,59 @@ mod tests {
 
     fn signed(key: &SigningKey, canonical: &[u8]) -> Vec<u8> {
         key.sign(canonical).to_bytes().to_vec()
+    }
+
+    fn manifest_with(patterns: &[(i32, &[&str])]) -> Manifest {
+        let mut manifest = Manifest::default();
+        for (field, list) in patterns {
+            let values: Vec<String> = list.iter().map(|value| value.to_string()).collect();
+            match field {
+                0 => manifest.verify_exclusion = values,
+                _ => manifest.live_verify = values,
+            }
+        }
+        manifest
+    }
+
+    #[test]
+    fn group_patterns_pass_validation() {
+        let manifest = manifest_with(&[
+            (0, &["mods/.index/", "tech/", "screenshots/*.png"]),
+            (1, &["mods/", "libraries/", "versions/"]),
+        ]);
+        assert!(validate(&manifest).is_ok());
+    }
+
+    #[test]
+    fn broken_exclusion_patterns_are_rejected() {
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["mods/.index/", "mods/.index/"], // повтор
+            vec!["a/../b/"],                      // подъём
+            vec!["/mods/"],                       // абсолютный
+            vec![".laminara/"],                   // клиентское состояние
+            vec!["laminara.state.json"],          // клиентское состояние
+            vec!["mods\\x"],                     // обратный слеш
+            vec![""],                             // пустой
+            vec!["mods/ "],                       // пробелы по краям
+        ];
+        for list in cases {
+            let manifest = manifest_with(&[(0, &list.clone())]);
+            assert!(
+                validate(&manifest).is_err(),
+                "list {list:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn broken_verify_patterns_are_rejected() {
+        for list in [vec![""], vec!["mods//x"], vec!["a/../b/"], vec!["C:/mods/"]] {
+            let manifest = manifest_with(&[(1, &list)]);
+            assert!(
+                validate(&manifest).is_err(),
+                "list {list:?} must be rejected"
+            );
+        }
     }
 
     #[test]
