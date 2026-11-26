@@ -70,15 +70,22 @@ pub(crate) fn bind_to_launcher(child: &tokio::process::Child) -> std::io::Result
             CloseHandle(job);
             return Err(error);
         }
-        if AssignProcessToJobObject(job, child.raw_handle()) == 0 {
+        let Some(handle) = child.raw_handle() else {
+            return Err(std::io::Error::other(
+                "у процесса игры нет дескриптора для привязки к Job Object",
+            ));
+        };
+        if AssignProcessToJobObject(job, handle) == 0 {
             let error = std::io::Error::last_os_error();
             CloseHandle(job);
             return Err(error);
         }
         // Дескриптор работы сознательно переживает этот вызов: он должен
         // закрыться только вместе с процессом лаунчера — тогда ядро
-        // исполнит KILL_ON_JOB_CLOSE и остановит игру. Утекаем намеренно.
-        std::mem::forget(job);
+        // исполнит KILL_ON_JOB_CLOSE и остановит игру. Raw-указатель не
+        // имеет Drop, поэтому достаточно ничего не вызывать: дескриптор
+        // утекает сам, CloseHandle на нём намеренно не звали.
+        let _ = job;
         Ok(())
     }
 }
