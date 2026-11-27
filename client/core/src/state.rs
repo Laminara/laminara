@@ -503,8 +503,9 @@ impl Core {
     pub async fn apply_update(
         &self,
         current_version: &str,
+        relaunch_env: &[(&str, &str)],
         on_bytes: impl Fn(u64, u64) + Send + Sync,
-    ) -> Result<PathBuf, CoreError> {
+    ) -> Result<Option<PathBuf>, CoreError> {
         let base = self.pool.current_base_url().ok_or(CoreError::NoEndpoint)?;
         let response = self.pool.check_update(current_version.to_string()).await?;
         if response.release.is_empty() {
@@ -542,15 +543,19 @@ impl Core {
         let staged =
             update::download_artifact(&self.transport, &base, artifact, &staging, on_bytes).await?;
         let staged = update::stage_payload(artifact, &staged, &staging)?;
-        update::swap::apply(&layout, &staged)?;
-        // Backup «.old» на Windows держит ещё живой старый процесс:
-        // отвязанный помощник ОС удалит его сразу после выхода.
+        let handover = update::swap::start_update_swap(&layout, &staged, relaunch_env)?;
+        // Если backup «.old» всё же появился (macOS-пакет, запасной путь
+        // замены) — помощник ОС уберёт его сразу после выхода старого
+        // процесса. На Unix его просто не возникает.
         update::swap::schedule_backup_removal(&layout);
         // Запоминаем хеш релиза, который теперь стоит на диске: повторная
         // публикация той же версии отличится от него и предложит обновление.
         self.write_release_fingerprint(&fingerprint);
         let _ = std::fs::remove_dir_all(&staging);
-        Ok(update::relaunch_target(&layout))
+        Ok(match handover {
+            update::swap::UpdateHandover::HelperSpawned => None,
+            update::swap::UpdateHandover::Applied { relaunch } => Some(relaunch),
+        })
     }
 
     pub async fn collect_garbage(&self) -> Result<u64, CoreError> {
