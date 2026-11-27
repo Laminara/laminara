@@ -116,6 +116,40 @@ pub fn cleanup_stale_with_retry(
     });
 }
 
+/// Планирует удаление backup силами ОС: маленький отвязанный процесс ждёт
+/// смерти старого лаунчера и удаляет файл. Так никаких «.old» не остаётся,
+/// даже если новый лаунчер закрыли, не дождавшись чистки у себя.
+/// (Гравит об этом не думает: JVM позволяет писать поверх работающего jar,
+/// а образ нативного бинаря на Windows переименовать можно, удалить — нет.)
+pub fn schedule_backup_removal(layout: &InstallLayout) {
+    let Some(target) = layout.target() else {
+        return;
+    };
+    let backup = with_suffix(target, ".old");
+    if !backup.exists() {
+        return;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // ping как таймер: sleep в cmd нет, 3 секенда хватает на выход старого.
+        let script = format!("ping -n 3 127.0.0.1 > nul & del /f /q \"{}\"", backup.display());
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("sleep 2; rm -f -- \"$0\"")
+            .arg(&backup)
+            .spawn();
+    }
+}
+
 fn with_suffix(path: &Path, suffix: &str) -> std::path::PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);

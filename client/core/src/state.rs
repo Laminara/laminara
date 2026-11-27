@@ -543,6 +543,9 @@ impl Core {
             update::download_artifact(&self.transport, &base, artifact, &staging, on_bytes).await?;
         let staged = update::stage_payload(artifact, &staged, &staging)?;
         update::swap::apply(&layout, &staged)?;
+        // Backup «.old» на Windows держит ещё живой старый процесс:
+        // отвязанный помощник ОС удалит его сразу после выхода.
+        update::swap::schedule_backup_removal(&layout);
         // Запоминаем хеш релиза, который теперь стоит на диске: повторная
         // публикация той же версии отличится от него и предложит обновление.
         self.write_release_fingerprint(&fingerprint);
