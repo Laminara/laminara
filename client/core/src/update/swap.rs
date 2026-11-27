@@ -76,6 +76,46 @@ pub fn cleanup_stale(layout: &InstallLayout) {
     let _ = std::fs::remove_dir_all(&backup);
 }
 
+/// Убирает backup «.old» с повторами. После обновления старый процесс
+/// ещё доживает и держит переименованный файл — первая попытка идёт сразу,
+/// а если файл занят, фоновый поток дочищает его, как только освободится.
+pub fn cleanup_stale_with_retry(
+    layout: &InstallLayout,
+    total: std::time::Duration,
+    every: std::time::Duration,
+) {
+    let Some(target) = layout.target() else {
+        return;
+    };
+    let backup = with_suffix(target, ".old");
+    if !backup.exists() {
+        return;
+    }
+    let is_dir = backup.is_dir();
+    let remove = move || -> std::io::Result<()> {
+        if is_dir {
+            std::fs::remove_dir_all(&backup)
+        } else {
+            std::fs::remove_file(&backup)
+        }
+    };
+    if remove().is_ok() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        loop {
+            if remove().is_ok() {
+                return;
+            }
+            if started.elapsed() >= total {
+                return;
+            }
+            std::thread::sleep(every);
+        }
+    });
+}
+
 fn with_suffix(path: &Path, suffix: &str) -> std::path::PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
@@ -97,6 +137,33 @@ fn make_executable(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn retries_the_backup_deletion_while_the_old_process_holds_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("laminara");
+        let backup = tmp.path().join("laminara.old");
+        std::fs::write(&backup, b"old").unwrap();
+
+        let layout = InstallLayout::Portable {
+            target: target.clone(),
+        };
+        cleanup_stale_with_retry(&layout, Duration::from_millis(200), Duration::from_millis(20));
+        assert!(
+            !backup.exists(),
+            "бэкап обязан исчезнуть, как только освободится"
+        );
+    }
+
+    #[test]
+    fn nothing_to_clean_when_no_backup_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let layout = InstallLayout::Portable {
+            target: tmp.path().join("laminara"),
+        };
+        cleanup_stale_with_retry(&layout, Duration::from_secs(1), Duration::from_millis(10));
+    }
 
     #[test]
     fn replaces_a_portable_binary_and_clears_the_backup() {

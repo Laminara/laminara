@@ -408,6 +408,28 @@ impl Core {
         }
     }
 
+    fn release_fingerprint_path(&self) -> PathBuf {
+        self.paths.data_dir.join("launcher-release.fingerprint")
+    }
+
+    fn read_release_fingerprint(&self) -> Option<String> {
+        std::fs::read_to_string(self.release_fingerprint_path())
+            .ok()
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    }
+
+    fn write_release_fingerprint(&self, fingerprint: &str) {
+        let _ = std::fs::write(self.release_fingerprint_path(), fingerprint);
+    }
+
+    /// Хеш канонических байт подписанного релиза: меняется при каждой
+    /// публикации, даже под тем же номером версии — лаунчер сверяется
+    /// с ним, а не с номером.
+    fn release_fingerprint(response_release: &[u8]) -> String {
+        blake3::hash(response_release).to_hex().to_string()
+    }
+
     pub async fn check_update(
         &self,
         current_version: &str,
@@ -421,8 +443,24 @@ impl Core {
             &response.release,
             &response.signature,
         )?;
+        let fingerprint = Self::release_fingerprint(&response.release);
         if !update::is_newer(&release.version, current_version) {
-            return Ok(None);
+            if release.version != current_version {
+                // Опубликованная версия старее нашей — откат не предлагаем.
+                return Ok(None);
+            }
+            match self.read_release_fingerprint().as_deref() {
+                None => {
+                    // Первое знакомство с этой версией: запоминаем её хеш
+                    // как текущее состояние и ничего не предлагаем.
+                    self.write_release_fingerprint(&fingerprint);
+                    return Ok(None);
+                }
+                Some(seen) if seen == fingerprint => return Ok(None),
+                _ => {}
+            }
+            // Та же версия, но хеш другой: оператор перепёк байты —
+            // предлагаем переустановку.
         }
 
         let layout = update::detect();
@@ -477,7 +515,11 @@ impl Core {
             &response.release,
             &response.signature,
         )?;
-        if !update::is_newer(&release.version, current_version) {
+        let fingerprint = Self::release_fingerprint(&response.release);
+        let fresh = update::is_newer(&release.version, current_version)
+            || (release.version == current_version
+                && self.read_release_fingerprint().as_deref() != Some(&fingerprint));
+        if !fresh {
             return Err(CoreError::Launch("already up to date".into()));
         }
 
@@ -501,6 +543,9 @@ impl Core {
             update::download_artifact(&self.transport, &base, artifact, &staging, on_bytes).await?;
         let staged = update::stage_payload(artifact, &staged, &staging)?;
         update::swap::apply(&layout, &staged)?;
+        // Запоминаем хеш релиза, который теперь стоит на диске: повторная
+        // публикация той же версии отличится от него и предложит обновление.
+        self.write_release_fingerprint(&fingerprint);
         let _ = std::fs::remove_dir_all(&staging);
         Ok(update::relaunch_target(&layout))
     }
@@ -638,9 +683,14 @@ impl Core {
         command
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
-        command
+        let mut child = command
             .spawn()
-            .map_err(|e| CoreError::Launch(format!("spawn java: {e}")))
+            .map_err(|e| CoreError::Launch(format!("spawn java: {e}")))?;
+        // Windows: работа с KILL_ON_JOB_CLOSE убьёт java, когда лаунчер
+        // умрёт любым способом. На Unix это делает PDEATHSIG из configure.
+        crate::launch::lifecycle::bind_to_launcher(&mut child)
+            .map_err(|e| CoreError::Launch(format!("не привязать игру к лаунчеру: {e}")))?;
+        Ok(child)
     }
 
     pub fn game_dir(&self, profile: &str) -> PathBuf {

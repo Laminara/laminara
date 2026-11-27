@@ -45,6 +45,13 @@ pub fn run() {
         }
     };
     laminara_core::update::swap::cleanup_stale(&laminara_core::update::detect());
+    // Файл «.old» после обновления держит умирающий старый процесс:
+    // дочищаем его в фоне, как только файл освободится.
+    laminara_core::update::swap::cleanup_stale_with_retry(
+        &laminara_core::update::detect(),
+        std::time::Duration::from_secs(30),
+        std::time::Duration::from_millis(500),
+    );
     tracing::info!("launcher initialised");
 
     if let Err(error) = ui::run(state) {
