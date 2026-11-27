@@ -13,7 +13,7 @@
 /// Готовит команду игры к запуску: ребёнок умирает вместе с лаунчером.
 pub(crate) fn configure(command: &mut tokio::process::Command) {
     command.kill_on_drop(true);
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
         // pre_exec небезопасен: замыкание исполняется в ребёнке между
@@ -25,7 +25,9 @@ pub(crate) fn configure(command: &mut tokio::process::Command) {
 }
 
 /// `PR_SET_PDEATHSIG` в ребёнке: SIGKILL при смерти родителя.
-#[cfg(unix)]
+/// Только Linux: на других unix (macOS) prctl с этим параметром нет,
+/// там достаточно `kill_on_drop`.
+#[cfg(target_os = "linux")]
 fn die_with_parent() -> Result<(), std::io::Error> {
     // SAFETY: prctl и _exit async-signal-safe; исполняется до exec.
     unsafe {
@@ -107,7 +109,7 @@ mod tests {
 
     /// Жив ли процесс с этим PID. Зомби считается мёртвым:
     /// ядро уже убило его, осталось место в таблице процессов.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn process_running(pid: u32) -> bool {
         let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) else {
             return false;
@@ -121,7 +123,7 @@ mod tests {
         false
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     fn wait_for_death(pid: u32) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < deadline {
@@ -134,6 +136,7 @@ mod tests {
     }
 
     /// Нормальный выход: дроп `Child` (рантайм лаунчера опустился) убивает игру.
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn dropped_child_is_killed() {
         if std::env::var(DUMMY_GAME).is_ok() {
@@ -152,19 +155,16 @@ mod tests {
         let child = command.spawn().expect("dummy game must spawn");
         let pid = child.id().expect("child pid");
         drop(child);
-        #[cfg(unix)]
         assert!(
             wait_for_death(pid),
             "drop Child с kill_on_drop обязан остановить игру"
         );
-        #[cfg(not(unix))]
-        let _ = pid;
     }
 
     /// Аварийный выход: смерть самого процесса-лаунчера (даже без всяких
     /// деструкторов) убивает игру через PDEATHSIG — это проверяет ядро,
     /// а не рантайм.
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
     fn game_dies_when_the_launcher_process_dies() {
         if std::env::var(PDEATH_PARENT).is_ok() {
