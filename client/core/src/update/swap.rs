@@ -30,6 +30,16 @@ pub fn apply(layout: &InstallLayout, staged: &Path) -> Result<(), CoreError> {
 
 fn replace_file(staged: &Path, target: &Path) -> Result<(), CoreError> {
     make_executable(staged);
+    #[cfg(unix)]
+    {
+        // На Unix замена атомарна и без бэкапа: работающий процесс
+        // продолжает жить по своему старому inode, на диске уже новый
+        // файл. Никаких «.old» — rename(2) вместо танца с переименованиями.
+        if std::fs::rename(staged, target).is_ok() {
+            return Ok(());
+        }
+        // Что-то редкое (перекрёстное устройство) — общий путь ниже.
+    }
     let backup = with_suffix(target, ".old");
     let _ = std::fs::remove_file(&backup);
 
