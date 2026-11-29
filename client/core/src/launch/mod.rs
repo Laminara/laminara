@@ -123,6 +123,9 @@ pub fn build_argv(input: &LaunchInputs) -> Vec<String> {
         input.client_version
     ));
     argv.extend(input.jvm_tuning.iter().cloned());
+    // Чужой агент к живой игре не подцепится: Attach API закрыт.
+    // Свои агенты (authlib-injector) это не задевает — они грузятся со стартом.
+    argv.push("-XX:+DisableAttachMechanism".into());
 
     argv.push(format!(
         "-javaagent:{}={}",
