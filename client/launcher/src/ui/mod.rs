@@ -119,7 +119,12 @@ pub fn quit() {
 #[derive(Clone)]
 enum RetryAction {
     Play(String),
-    Repair(String),
+    ResumeRepair(String),
+}
+
+enum RepairStep {
+    CheckFiles,
+    SyncFiles,
 }
 
 #[derive(Clone)]
@@ -676,7 +681,9 @@ impl App {
                 app.spawn(move |app| async move {
                     match action {
                         RetryAction::Play(name) => app.play(name).await,
-                        RetryAction::Repair(name) => app.repair_build(name).await,
+                        RetryAction::ResumeRepair(name) => {
+                            app.repair_build(name, RepairStep::SyncFiles).await
+                        }
                     }
                 });
             }
@@ -1321,7 +1328,9 @@ impl App {
             Duration::from_millis(self.window.global::<Theme>().get_modal_exit().max(0) as u64);
         slint::Timer::single_shot(exit, move || {
             if let Some(app) = weak.upgrade() {
-                app.spawn(move |app| async move { app.repair_build(profile).await });
+                app.spawn(move |app| async move {
+                    app.repair_build(profile, RepairStep::CheckFiles).await
+                });
             }
         });
     }
@@ -1628,7 +1637,7 @@ impl App {
         self.render();
     }
 
-    async fn repair_build(self: &Rc<Self>, name: String) {
+    async fn repair_build(self: &Rc<Self>, name: String, step: RepairStep) {
         let run = {
             let mut model = self.model.borrow_mut();
             if model.phase != Phase::Home || model.busy {
@@ -1649,15 +1658,18 @@ impl App {
         };
         self.render();
         let current = |app: &App| app.model.borrow().sync_run == run;
-        let state = self.state.clone();
-        let target = name.clone();
-        let discarded = on_core(async move { commands::repair_build(&state, target).await }).await;
-        if !current(self) {
-            return;
-        }
-        if let Err(message) = discarded {
-            self.sync_failed(Problem::plain(message));
-            return;
+        if let RepairStep::CheckFiles = step {
+            let state = self.state.clone();
+            let target = name.clone();
+            let discarded =
+                on_core(async move { commands::repair_build(&state, target).await }).await;
+            if !current(self) {
+                return;
+            }
+            if let Err(message) = discarded {
+                self.sync_failed(Problem::plain(message));
+                return;
+            }
         }
         if self.model.borrow().cancel_requested {
             self.back_home();
@@ -1668,7 +1680,10 @@ impl App {
             return;
         }
         if let Err(failure) = synced {
-            self.sync_failed(Problem::from_failure(failure, RetryAction::Repair(name)));
+            self.sync_failed(Problem::from_failure(
+                failure,
+                RetryAction::ResumeRepair(name),
+            ));
             return;
         }
         let state = self.state.clone();
