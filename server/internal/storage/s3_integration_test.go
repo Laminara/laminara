@@ -3,11 +3,9 @@ package storage_test
 import (
 	"bytes"
 	"context"
-	"io"
-
 	"encoding/json"
 	"fmt"
-	corev1 "github.com/laminara/laminara/gen/go/laminara/core/v1"
+	"io"
 	"net/url"
 	"os"
 	"strconv"
@@ -17,6 +15,7 @@ import (
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 
+	corev1 "github.com/laminara/laminara/gen/go/laminara/core/v1"
 	"github.com/laminara/laminara/server/internal/storage"
 )
 

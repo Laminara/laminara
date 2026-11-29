@@ -10,6 +10,7 @@ import (
 	"hash"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"lukechampine.com/blake3"
@@ -18,8 +19,13 @@ import (
 )
 
 type CAS struct {
-	backend Backend
-	algo    corev1.HashAlgo
+	backend  Backend
+	algo     corev1.HashAlgo
+	verified *sync.Map
+}
+
+func (c *CAS) PublishBatch() *CAS {
+	return &CAS{backend: c.backend, algo: c.algo, verified: &sync.Map{}}
 }
 
 func NewCAS(backend Backend, algo corev1.HashAlgo) *CAS {
@@ -47,17 +53,14 @@ func (c *CAS) Put(ctx context.Context, r io.Reader) (*corev1.ObjectRef, error) {
 	sum := hasher.Sum(nil)
 	key := ObjectKey(c.algo, sum)
 
-	valid, err := c.existingMatches(ctx, key, sum, size)
+	err = c.ensureObject(ctx, key, sum, size, func() error {
+		if _, err := staged.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return c.backend.Put(ctx, key, contextFile{ctx: ctx, file: staged}, size)
+	})
 	if err != nil {
 		return nil, err
-	}
-	if !valid {
-		if _, err := staged.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		if err := c.backend.Put(ctx, key, contextFile{ctx: ctx, file: staged}, size); err != nil {
-			return nil, err
-		}
 	}
 	return objectRef(c.algo, sum, size), nil
 }
@@ -75,16 +78,40 @@ func (c *CAS) PutFile(ctx context.Context, path string) (*corev1.ObjectRef, erro
 	}
 	key := ObjectKey(c.algo, sum)
 
-	valid, err := c.existingMatches(ctx, key, sum, size)
+	err = c.ensureObject(ctx, key, sum, size, func() error {
+		return c.storeFile(ctx, key, path, sum, size)
+	})
 	if err != nil {
 		return nil, err
 	}
-	if !valid {
-		if err := c.storeFile(ctx, key, path, sum, size); err != nil {
-			return nil, err
+	return objectRef(c.algo, sum, size), nil
+}
+
+func (c *CAS) ensureObject(ctx context.Context, key string, sum []byte, size int64, store func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.verified != nil {
+		if verifiedSize, ok := c.verified.Load(key); ok && verifiedSize == size {
+			return nil
 		}
 	}
-	return objectRef(c.algo, sum, size), nil
+	valid, err := c.existingMatches(ctx, key, sum, size)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		if err := store(); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.verified != nil {
+		c.verified.Store(key, size)
+	}
+	return nil
 }
 
 func (c *CAS) storeFile(ctx context.Context, key, path string, sum []byte, size int64) error {

@@ -22,7 +22,7 @@ func PublishVariant(
 	profileDir, settingsRoot, name, version string,
 	platform corev1.Platform,
 ) (*Published, error) {
-	return PublishPlatform(ctx, cas, signer, manifest.Sources{Shared: profileDir, Platform: profileDir}, settingsRoot, name, version, platform)
+	return PublishPlatform(ctx, cas.PublishBatch(), signer, manifest.Sources{Shared: profileDir, Platform: profileDir}, settingsRoot, name, version, platform)
 }
 
 func PublishPlatform(

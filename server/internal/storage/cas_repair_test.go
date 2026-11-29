@@ -427,6 +427,42 @@ func TestCASConcurrentRepair(t *testing.T) {
 	}
 }
 
+func TestFileCASRepairPreservesOpenReader(t *testing.T) {
+	ctx := t.Context()
+	backend := newBackend(t)
+	cas := storage.NewCAS(backend, corev1.HashAlgo_HASH_ALGO_BLAKE3)
+	payload := []byte("fixed")
+	ref, err := cas.Put(ctx, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := storage.ObjectKey(ref.Hash.Algo, ref.Hash.Value)
+	if err := backend.Put(ctx, key, bytes.NewReader([]byte("wrong")), int64(len(payload))); err != nil {
+		t.Fatal(err)
+	}
+	corrupt, err := cas.Get(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer corrupt.Close()
+	if _, err := cas.Put(ctx, bytes.NewReader(payload)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(corrupt)
+	if err != nil || string(got) != "wrong" {
+		t.Fatalf("existing reader must keep its snapshot: %q, %v", got, err)
+	}
+	current, err := cas.Get(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer current.Close()
+	got, err = io.ReadAll(current)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("new reader did not receive repaired contents: %q, %v", got, err)
+	}
+}
+
 func testCASConcurrentRepair(t *testing.T, backend storage.Backend) {
 	ctx := context.Background()
 	payload := bytes.Repeat([]byte("intact content"), 8192)
