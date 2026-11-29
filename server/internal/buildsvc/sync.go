@@ -232,9 +232,10 @@ func (s *Service) applyBuild(ctx context.Context, args []string, out io.Writer) 
 	}
 	layout := worker.layout(spec.Name)
 	var files []catalog.ReleaseFile
+	cas := s.cas.PublishBatch()
 	for _, variant := range layout.platforms {
 		place := layout.place(variant)
-		result, err := prepare.PublishPlatform(ctx, s.cas, s.signer, manifest.Sources{Shared: place.shared, Platform: place.platform}, root, spec.Name, "1", variant)
+		result, err := prepare.PublishPlatform(ctx, cas, s.signer, manifest.Sources{Shared: place.shared, Platform: place.platform}, root, spec.Name, "1", variant)
 		if err != nil {
 			return err
 		}

@@ -98,10 +98,11 @@ func (b *fsBackend) PutFromFile(_ context.Context, key, src string, verify func(
 
 func (b *fsBackend) stage(key string, write func(*os.File) error) error {
 	full := b.resolve(key)
-	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+	parent := filepath.Dir(full)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(full), ".tmp-*")
+	tmp, err := os.CreateTemp(parent, ".tmp-*")
 	if err != nil {
 		return err
 	}
@@ -122,10 +123,10 @@ func (b *fsBackend) stage(key string, write func(*os.File) error) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), full); err != nil {
+	if err := replaceObject(tmp.Name(), full); err != nil {
 		return err
 	}
-	if dir, err := os.Open(filepath.Dir(full)); err == nil {
+	if dir, err := os.Open(parent); err == nil {
 		_ = dir.Sync()
 		dir.Close()
 	}
@@ -149,7 +150,7 @@ func copyInto(dst *os.File, srcPath string) error {
 }
 
 func (b *fsBackend) Get(_ context.Context, key string) (io.ReadCloser, error) {
-	return os.Open(b.resolve(key))
+	return openObject(b.resolve(key))
 }
 
 func (b *fsBackend) Stat(_ context.Context, key string) (int64, bool, error) {

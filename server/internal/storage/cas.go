@@ -10,6 +10,7 @@ import (
 	"hash"
 	"io"
 	"os"
+	"sync"
 	"time"
 
 	"lukechampine.com/blake3"
@@ -18,8 +19,13 @@ import (
 )
 
 type CAS struct {
-	backend Backend
-	algo    corev1.HashAlgo
+	backend  Backend
+	algo     corev1.HashAlgo
+	verified *sync.Map
+}
+
+func (c *CAS) PublishBatch() *CAS {
+	return &CAS{backend: c.backend, algo: c.algo, verified: &sync.Map{}}
 }
 
 func NewCAS(backend Backend, algo corev1.HashAlgo) *CAS {
@@ -34,31 +40,27 @@ func (c *CAS) Put(ctx context.Context, r io.Reader) (*corev1.ObjectRef, error) {
 	if err != nil {
 		return nil, err
 	}
-	staged, err := os.CreateTemp("", "laminara-cas-*")
+	staged, err := createStagingFile()
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(staged.Name())
 	defer staged.Close()
 
-	size, err := io.Copy(io.MultiWriter(staged, hasher), r)
+	size, err := io.Copy(io.MultiWriter(staged, hasher), contextReader{ctx: ctx, reader: r})
 	if err != nil {
 		return nil, err
 	}
 	sum := hasher.Sum(nil)
 	key := ObjectKey(c.algo, sum)
 
-	exists, err := c.exists(ctx, key)
+	err = c.ensureObject(ctx, key, sum, size, func() error {
+		if _, err := staged.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+		return c.backend.Put(ctx, key, contextFile{ctx: ctx, file: staged}, size)
+	})
 	if err != nil {
 		return nil, err
-	}
-	if !exists {
-		if _, err := staged.Seek(0, io.SeekStart); err != nil {
-			return nil, err
-		}
-		if err := c.backend.Put(ctx, key, staged, size); err != nil {
-			return nil, err
-		}
 	}
 	return objectRef(c.algo, sum, size), nil
 }
@@ -70,22 +72,46 @@ type FileSource interface {
 var errObjectMismatch = errors.New("записанные байты не совпали с тем файлом, который хешировали")
 
 func (c *CAS) PutFile(ctx context.Context, path string) (*corev1.ObjectRef, error) {
-	sum, size, err := c.hashFile(path)
+	sum, size, err := c.hashFile(ctx, path)
 	if err != nil {
 		return nil, err
 	}
 	key := ObjectKey(c.algo, sum)
 
-	exists, err := c.exists(ctx, key)
+	err = c.ensureObject(ctx, key, sum, size, func() error {
+		return c.storeFile(ctx, key, path, sum, size)
+	})
 	if err != nil {
 		return nil, err
 	}
-	if !exists {
-		if err := c.storeFile(ctx, key, path, sum, size); err != nil {
-			return nil, err
+	return objectRef(c.algo, sum, size), nil
+}
+
+func (c *CAS) ensureObject(ctx context.Context, key string, sum []byte, size int64, store func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.verified != nil {
+		if verifiedSize, ok := c.verified.Load(key); ok && verifiedSize == size {
+			return nil
 		}
 	}
-	return objectRef(c.algo, sum, size), nil
+	valid, err := c.existingMatches(ctx, key, sum, size)
+	if err != nil {
+		return err
+	}
+	if !valid {
+		if err := store(); err != nil {
+			return err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.verified != nil {
+		c.verified.Store(key, size)
+	}
+	return nil
 }
 
 func (c *CAS) storeFile(ctx context.Context, key, path string, sum []byte, size int64) error {
@@ -93,9 +119,9 @@ func (c *CAS) storeFile(ctx context.Context, key, path string, sum []byte, size 
 	if !ok {
 		return c.streamFile(ctx, key, path, sum, size)
 	}
-	err := source.PutFromFile(ctx, key, path, c.matches(sum, size))
+	err := source.PutFromFile(ctx, key, path, c.matches(ctx, sum, size))
 	if errors.Is(err, errObjectMismatch) {
-		return changedWhilePublished(path, nil)
+		return changedWhilePublished(path)
 	}
 	return err
 }
@@ -109,33 +135,40 @@ func (c *CAS) streamFile(ctx context.Context, key, path string, sum []byte, size
 	if err != nil {
 		return err
 	}
-	err = c.backend.Put(ctx, key, io.TeeReader(file, hasher), size)
-	file.Close()
+	defer file.Close()
+	staged, err := createStagingFile()
 	if err != nil {
 		return err
 	}
-	if bytes.Equal(hasher.Sum(nil), sum) {
-		return nil
-	}
-	return changedWhilePublished(path, c.backend.Delete(ctx, key))
-}
-
-func changedWhilePublished(path string, cleanup error) error {
-	err := fmt.Errorf("%s changed while it was being published", path)
-	if cleanup == nil {
+	defer staged.Close()
+	written, err := io.Copy(io.MultiWriter(staged, hasher), contextReader{ctx: ctx, reader: file})
+	if err != nil {
 		return err
 	}
-	return errors.Join(err, fmt.Errorf("получившийся объект остался в хранилище, его надо убрать руками: %w", cleanup))
+	if written != size || !bytes.Equal(hasher.Sum(nil), sum) {
+		return changedWhilePublished(path)
+	}
+	if _, err := staged.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	return c.backend.Put(ctx, key, contextFile{ctx: ctx, file: staged}, size)
 }
 
-func (c *CAS) matches(sum []byte, size int64) func(io.Reader) error {
+func changedWhilePublished(path string) error {
+	return fmt.Errorf("файл %s изменился во время публикации — повторите публикацию", path)
+}
+
+func (c *CAS) matches(ctx context.Context, sum []byte, size int64) func(io.Reader) error {
 	return func(r io.Reader) error {
 		hasher, err := newHasher(c.algo)
 		if err != nil {
 			return err
 		}
-		written, err := io.Copy(hasher, r)
+		written, err := io.Copy(hasher, contextReader{ctx: ctx, reader: r})
 		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
 			return err
 		}
 		if written != size || !bytes.Equal(hasher.Sum(nil), sum) {
@@ -145,7 +178,7 @@ func (c *CAS) matches(sum []byte, size int64) func(io.Reader) error {
 	}
 }
 
-func (c *CAS) hashFile(path string) ([]byte, int64, error) {
+func (c *CAS) hashFile(ctx context.Context, path string) ([]byte, int64, error) {
 	hasher, err := newHasher(c.algo)
 	if err != nil {
 		return nil, 0, err
@@ -154,7 +187,7 @@ func (c *CAS) hashFile(path string) ([]byte, int64, error) {
 	if err != nil {
 		return nil, 0, err
 	}
-	size, err := io.Copy(hasher, file)
+	size, err := io.Copy(hasher, contextReader{ctx: ctx, reader: file})
 	file.Close()
 	if err != nil {
 		return nil, 0, err
@@ -162,9 +195,71 @@ func (c *CAS) hashFile(path string) ([]byte, int64, error) {
 	return hasher.Sum(nil), size, nil
 }
 
-func (c *CAS) exists(ctx context.Context, key string) (bool, error) {
-	_, exists, err := c.backend.Stat(ctx, key)
-	return exists, err
+func (c *CAS) existingMatches(ctx context.Context, key string, sum []byte, size int64) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	storedSize, exists, err := c.backend.Stat(ctx, key)
+	if err != nil || !exists {
+		return false, err
+	}
+	if storedSize != size {
+		return false, nil
+	}
+	reader, err := c.backend.Get(ctx, key)
+	if err != nil {
+		return false, fmt.Errorf("не удалось проверить объект %s: %w", key, err)
+	}
+	err = c.matches(ctx, sum, size)(reader)
+	closeErr := reader.Close()
+	if cancelled := ctx.Err(); cancelled != nil {
+		return false, errors.Join(cancelled, closeErr)
+	}
+	if err != nil && !errors.Is(err, errObjectMismatch) {
+		return false, fmt.Errorf("не удалось проверить объект %s: %w", key, errors.Join(err, closeErr))
+	}
+	if closeErr != nil {
+		return false, fmt.Errorf("не удалось закрыть объект %s после проверки: %w", key, closeErr)
+	}
+	return err == nil, nil
+}
+
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r contextReader) Read(buffer []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(buffer)
+}
+
+type contextFile struct {
+	ctx  context.Context
+	file *os.File
+}
+
+func (f contextFile) Read(buffer []byte) (int, error) {
+	if err := f.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return f.file.Read(buffer)
+}
+
+func (f contextFile) ReadAt(buffer []byte, offset int64) (int, error) {
+	if err := f.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return f.file.ReadAt(buffer, offset)
+}
+
+func (f contextFile) Seek(offset int64, whence int) (int64, error) {
+	if err := f.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return f.file.Seek(offset, whence)
 }
 
 func objectRef(algo corev1.HashAlgo, sum []byte, size int64) *corev1.ObjectRef {
