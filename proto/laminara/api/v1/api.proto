@@ -56,6 +56,8 @@ message ProfileSummary {
   bool locked = 8;
   string lock_reason = 9;
   string minecraft_version = 10;
+  string tagline = 11;
+  string description = 12;
 }
 
 message ListProfilesRequest {

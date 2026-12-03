@@ -103,6 +103,8 @@ message Manifest {
   repeated string classpath = 19;
   repeated string classpath_exclude = 20;
   string main_class = 21;
+  string tagline = 22;
+  string description = 23;
 }
 
 message MirrorList {

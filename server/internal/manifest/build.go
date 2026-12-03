@@ -189,6 +189,8 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 		UserWritable:         settings.UserWritable,
 		Enforced:             settings.Enforced,
 		ServerAddress:        settings.ServerAddress,
+		Tagline:              settings.Tagline,
+		Description:          settings.Description,
 		Loader:               settings.Loader,
 		Features:             model,
 		Platform:             platform,

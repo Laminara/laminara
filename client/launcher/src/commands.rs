@@ -44,6 +44,8 @@ pub struct BuildDto {
     pub available: bool,
     pub locked: bool,
     pub lock_reason: Option<String>,
+    pub tagline: String,
+    pub description: String,
 }
 
 pub enum SyncEvent {
@@ -601,6 +603,8 @@ pub async fn list_builds(state: &AppState) -> Result<Vec<BuildDto>, String> {
             } else {
                 Some(profile.lock_reason)
             },
+            tagline: profile.tagline.trim().to_string(),
+            description: profile.description.trim().to_string(),
         })
         .collect())
 }

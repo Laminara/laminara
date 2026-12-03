@@ -2377,6 +2377,8 @@ fn build_item(build: &BuildDto, players: Option<&PlayerCounts>) -> BuildItem {
             .into(),
         minecraft: build.minecraft.clone().unwrap_or_default().into(),
         size: format::bytes(build.size_bytes).into(),
+        tagline: build.tagline.as_str().into(),
+        description: build.description.as_str().into(),
         install: match build.install {
             InstallState::Installed => Install::Installed,
             InstallState::Outdated => Install::Outdated,

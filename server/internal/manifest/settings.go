@@ -36,6 +36,8 @@ type Settings struct {
 	UserWritable     []string     `json:"userWritable"`
 	Enforced         []string     `json:"enforced"`
 	ServerAddress    string       `json:"serverAddress"`
+	Tagline          string       `json:"tagline,omitempty"`
+	Description      string       `json:"description,omitempty"`
 	Loader           string       `json:"loader"`
 	Install          string       `json:"install,omitempty"`
 	Compat           string       `json:"compat,omitempty"`

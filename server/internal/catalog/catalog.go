@@ -242,6 +242,8 @@ type Summary struct {
 	Minecraft     string
 	TotalSize     uint64
 	ServerAddress string
+	Tagline       string
+	Description   string
 	Loader        string
 	HasFeatures   bool
 	Platforms     []corev1.Platform
@@ -271,6 +273,8 @@ func (c *Catalog) Summaries(want corev1.Platform) ([]Summary, error) {
 			Minecraft:     m.MinecraftVersion,
 			TotalSize:     m.TotalSize,
 			ServerAddress: m.ServerAddress,
+			Tagline:       m.Tagline,
+			Description:   m.Description,
 			Loader:        m.Loader,
 			HasFeatures:   m.Features != nil && len(m.Features.Groups) > 0,
 			Platforms:     supported,

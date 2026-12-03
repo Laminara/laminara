@@ -37,6 +37,13 @@ fn build(
 }
 
 fn builds() -> Vec<BuildItem> {
+    let mut items = plain_builds();
+    items[0].tagline = "Техно-магическая сборка".into();
+    items[0].description = "Добро пожаловать на Anarchy Universe! Здесь вы найдёте множество технологических и магических модов: автоматизируйте производство, стройте сложные механизмы и исследуйте мир.\n\nВанильное выживание с дополнительными плагинами для комфортной игры: приватные территории, система достижений, свои рецепты.".into();
+    items
+}
+
+fn plain_builds() -> Vec<BuildItem> {
     vec![
         build(
             "Anarchy Universe",
@@ -426,6 +433,20 @@ fn sized(window: &slint::Window) {
     }
 }
 
+fn showcase_hero() -> String {
+    use base64::Engine;
+    std::env::var("LAMINARA_SHOWCASE_HERO")
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .map(|bytes| {
+            format!(
+                "data:application/octet-stream;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(bytes)
+            )
+        })
+        .unwrap_or_default()
+}
+
 fn console(output: Option<String>) -> Result<(), slint::PlatformError> {
     let window = ConsoleWindow::new()?;
     let store = window.global::<ConsoleStore>();
@@ -464,7 +485,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let window = MainWindow::new()?;
     sized(window.window());
     scene::bind_formatters(&window);
-    let hero = laminara::media::hero("");
+    let hero = laminara::media::hero(&showcase_hero());
     let media = window.global::<Media>();
     media.set_hero(hero.still.sharp());
     media.set_hero_blurred(hero.still.blurred());
