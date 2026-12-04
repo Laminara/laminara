@@ -1,6 +1,6 @@
 ---
 title: "Настройки сборки"
-description: "Файл laminara.settings.json: какие файлы игрок волен менять, какие — под замком, и адрес игрового сервера."
+description: "Файл laminara.settings.json: какие файлы игрок волен менять, какие — под замком, адрес игрового сервера и описание сборки."
 ---
 
 import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
@@ -13,7 +13,9 @@ import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
   "enforced": ["config/anticheat/**"],
   "verifyExclusion": ["mods/.index/", "logs/"],
   "liveVerify": ["mods/", "libraries/"],
-  "serverAddress": "play.example.net"
+  "serverAddress": "play.example.net",
+  "tagline": "Техно-магическая сборка",
+  "description": "Технологии и магия в одном мире: автоматизация, ритуалы и свои рецепты."
 }
 ```
 
@@ -92,6 +94,10 @@ import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
 ## Адрес сервера
 
 `serverAddress` (`host` или `host:port`, порт по умолчанию `25565`) — адрес игрового сервера этой сборки. Лаунчер пингует его по протоколу Minecraft и показывает **живой онлайн** игроков: по каждой сборке и суммарно по проекту. Поле необязательное; без него счётчик просто не показывается.
+
+## Описание сборки
+
+`tagline` — одна строка о сборке, лаунчер ставит её под названием в списке серверов. `description` — подробный текст для страницы сервера; переносы строк сохраняются. Оба поля необязательные и уезжают в подписанном манифесте, поэтому новое описание игроки увидят после следующего `publish`. Стандартный дизайн их не показывает; их выводит [свой дизайн проекта](/launcher/custom-design) через поля `tagline` и `description` у `BuildItem`.
 
 ## Правила для оператора
 

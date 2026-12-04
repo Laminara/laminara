@@ -251,6 +251,8 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 		LiveVerify:         settings.LiveVerify,
 		DirectoryHints:       directoryHints,
 		ServerAddress:        settings.ServerAddress,
+		Tagline:              settings.Tagline,
+		Description:          settings.Description,
 		Loader:               settings.Loader,
 		Features:             model,
 		Platform:             platform,

@@ -16,7 +16,7 @@
   "startup": "./laminara-server start --config config.json",
   "config": {
     "files": "{\r\n    \"config.json\": {\r\n        \"parser\": \"json\",\r\n        \"find\": {\r\n            \"api.addr\": \"0.0.0.0:{{server.build.default.port}}\"\r\n        }\r\n    }\r\n}",
-    "startup": "{\r\n    \"done\": \"laminara-server started\"\r\n}",
+    "startup": "{\r\n    \"done\": [\r\n        \"сервер запущен\",\r\n        \"laminara-server started\"\r\n    ]\r\n}",
     "logs": "{}",
     "stop": "^C"
   },

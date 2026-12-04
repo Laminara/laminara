@@ -604,9 +604,10 @@ func (s *Service) publish(ctx context.Context, args []string, out io.Writer) err
 		variants = []corev1.Platform{corev1.Platform_PLATFORM_UNSPECIFIED}
 	}
 	prepared := make([]readyManifest, 0, len(variants))
+	cas := s.cas.PublishBatch()
 	for _, variant := range variants {
 		placed := layout.place(variant)
-		published, err := prepare.PublishPlatform(ctx, s.cas, s.signer,
+		published, err := prepare.PublishPlatform(ctx, cas, s.signer,
 			manifest.Sources{Shared: placed.shared, Platform: placed.platform},
 			layout.root, name, "1", variant)
 		if err != nil {

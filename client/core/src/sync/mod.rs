@@ -110,6 +110,11 @@ fn read_ledger(path: &Path) -> Result<Ledger, CoreError> {
 pub(crate) const UNFINISHED_FILE: &str = "unfinished";
 
 pub fn install_unfinished(state_dir: &Path) -> bool {
+    match std::fs::symlink_metadata(state_dir) {
+        Ok(metadata) if metadata.is_dir() && !safety::is_link(&metadata) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        _ => return true,
+    }
     match std::fs::symlink_metadata(state_dir.join(UNFINISHED_FILE)) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         _ => true,
@@ -3596,6 +3601,55 @@ mod tests {
             b""
         );
     }
+    #[tokio::test]
+    async fn resuming_repair_reuses_objects_downloaded_before_the_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path().join("build");
+        let state = profile.join(".laminara");
+        let cas = temp.path().join("objects");
+        let a = b"original a";
+        let b = b"original b";
+        let mut manifest = one_file_manifest("mods/a.jar", a);
+        manifest
+            .files
+            .extend(one_file_manifest("mods/b.jar", b).files);
+        for bytes in [a, b] {
+            let path = partial_of(temp.path(), bytes).with_extension("");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        sync_one("http://127.0.0.1:1", temp.path(), &manifest)
+            .await
+            .0
+            .unwrap();
+        for name in ["mods/a.jar", "mods/b.jar"] {
+            let file = profile.join(name);
+            set_mode(&file, 0o644);
+            std::fs::write(file, b"broken").unwrap();
+        }
+        let broken = verify_contents(&profile, &state);
+        assert_eq!(
+            discard_installed(&profile, &state, &cas, &broken).unwrap(),
+            2
+        );
+
+        let interrupted = object_server(a.to_vec(), vec![Reply::Serve, Reply::NotFound]).await;
+        let (first, _) = sync_one(&interrupted.base_url, temp.path(), &manifest).await;
+        assert!(first.is_err());
+        assert!(install_unfinished(&state));
+        assert!(!profile.join("mods/a.jar").exists());
+        let first_cache = partial_of(temp.path(), a).with_extension("");
+        assert_eq!(std::fs::read(first_cache).unwrap(), a);
+
+        let resumed = object_server(b.to_vec(), vec![Reply::Serve]).await;
+        let (second, _) = sync_one(&resumed.base_url, temp.path(), &manifest).await;
+        assert_eq!(second.unwrap().downloaded, 1);
+        assert_eq!(resumed.requests.lock().unwrap().len(), 1);
+        assert_eq!(std::fs::read(profile.join("mods/a.jar")).unwrap(), a);
+        assert_eq!(std::fs::read(profile.join("mods/b.jar")).unwrap(), b);
+        assert!(!install_unfinished(&state));
+    }
+
     #[tokio::test]
     async fn failed_cache_repair_preserves_the_installed_release_and_partial() {
         let temp = tempfile::tempdir().unwrap();

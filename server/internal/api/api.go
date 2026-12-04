@@ -186,6 +186,8 @@ func (s *Service) ListProfiles(ctx context.Context, req *connect.Request[apiv1.L
 			MinecraftVersion: summary.Minecraft,
 			TotalSize:        summary.TotalSize,
 			ServerAddress:    summary.ServerAddress,
+			Tagline:          summary.Tagline,
+			Description:      summary.Description,
 			Loader:           summary.Loader,
 			HasFeatures:      summary.HasFeatures,
 			Platforms:        summary.Platforms,

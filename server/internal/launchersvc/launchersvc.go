@@ -148,6 +148,7 @@ func (s *Service) publish(ctx context.Context, candidate string, out io.Writer) 
 		ReleasedAtUnixNanos: time.Now().UnixNano(),
 	}
 	seen := make(map[string]bool)
+	cas := s.cas.PublishBatch()
 	for _, entry := range entries {
 		if entry.IsDir() {
 			continue
@@ -164,7 +165,7 @@ func (s *Service) publish(ctx context.Context, candidate string, out io.Writer) 
 		}
 		seen[slot] = true
 
-		ref, err := s.cas.PutFile(ctx, filepath.Join(dir, entry.Name()))
+		ref, err := cas.PutFile(ctx, filepath.Join(dir, entry.Name()))
 		if err != nil {
 			return err
 		}

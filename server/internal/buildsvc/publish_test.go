@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,81 @@ import (
 	"github.com/laminara/laminara/server/internal/manifest"
 	"github.com/laminara/laminara/server/internal/storage"
 )
+
+func TestPublishChecksSharedObjectsOnceAndRepairsOnNextPublish(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	build := filepath.Join(dir, "pack")
+	for _, key := range []string{"linux", "windows-x64"} {
+		writeProfile(t, filepath.Join(build, "platforms", key), key)
+	}
+	payload := []byte("shared content")
+	if err := os.WriteFile(filepath.Join(build, "shared.txt"), payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	config, err := json.Marshal(map[string]string{"root": t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := storage.BuildBackend("fs", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const algo = corev1.HashAlgo_HASH_ALGO_BLAKE3
+	cas := storage.NewCAS(backend, algo)
+	ref, err := cas.Put(ctx, bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := storage.ObjectKey(algo, ref.Hash.Value)
+	tracked := &trackedPublishBackend{Backend: backend, key: key}
+	service := buildsvc.NewService(storage.NewCAS(tracked, algo), manifest.NewSigner(priv), dir)
+	run(t, service, "publish", "pack")
+	if tracked.stats != 1 || tracked.reads != 1 {
+		t.Errorf("one publication checked the shared object %d times by size and %d times by hash, want 1 each", tracked.stats, tracked.reads)
+	}
+	corrupt := bytes.Repeat([]byte{'x'}, len(payload))
+	if err := backend.Put(ctx, key, bytes.NewReader(corrupt), int64(len(corrupt))); err != nil {
+		t.Fatal(err)
+	}
+	run(t, service, "publish", "pack")
+	if tracked.stats != 2 || tracked.reads != 2 {
+		t.Errorf("each publication must check the shared object once, got %d size checks and %d hash checks", tracked.stats, tracked.reads)
+	}
+	reader, err := cas.Get(ctx, ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	got, err := io.ReadAll(reader)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("second publication did not restore the object: %q, %v", got, err)
+	}
+}
+
+type trackedPublishBackend struct {
+	storage.Backend
+	key          string
+	stats, reads int
+}
+
+func (b *trackedPublishBackend) Stat(ctx context.Context, key string) (int64, bool, error) {
+	if key == b.key {
+		b.stats++
+	}
+	return b.Backend.Stat(ctx, key)
+}
+
+func (b *trackedPublishBackend) Get(ctx context.Context, key string) (io.ReadCloser, error) {
+	if key == b.key {
+		b.reads++
+	}
+	return b.Backend.Get(ctx, key)
+}
 
 func TestPublishIsServedByCatalog(t *testing.T) {
 	dir := t.TempDir()

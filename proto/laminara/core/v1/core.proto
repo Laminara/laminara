@@ -113,6 +113,8 @@ message Manifest {
   // непустые каталоги, а эти подсказки заставляют лаунчер воссоздать и пустые,
   // чтобы папка группы пришла клиенту ровно в том виде, в каком лежит на сервере.
   repeated string directory_hints = 24;
+  string tagline = 25;
+  string description = 26;
 }
 
 message MirrorList {
