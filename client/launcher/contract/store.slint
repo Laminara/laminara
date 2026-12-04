@@ -13,6 +13,8 @@ export struct BuildItem {
     size: string,
     tagline: string,
     description: string,
+    has-banner: bool,
+    banner: image,
     install: Install,
     has-features: bool,
     blocked: bool,
@@ -83,6 +85,7 @@ export global Store {
     in property <string> account-initial: "?";
     in property <bool> has-face;
     in property <image> face;
+    in property <image> face-square;
     in property <bool> menu-open;
     in property <bool> multi-account;
     in property <int> max-accounts: 1;

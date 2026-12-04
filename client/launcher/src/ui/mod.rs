@@ -4,7 +4,7 @@ mod palette;
 pub mod scene;
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use laminara_core::config::SelectedAccount;
 use laminara_core::gamelog::GameLine;
+use laminara_core::proto::core::v1::ObjectRef;
 use laminara_core::sync::{SyncProgress, SyncStage};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
@@ -258,7 +259,9 @@ struct ModelState {
     account: Option<Account>,
     face: Option<String>,
     face_image: Option<slint::Image>,
+    face_square: Option<slint::Image>,
     face_checked: Option<Instant>,
+    pictures: HashMap<Vec<u8>, Option<slint::Image>>,
     builds: Vec<BuildDto>,
     selected: Option<String>,
     sync: Option<SyncView>,
@@ -317,7 +320,9 @@ impl Default for ModelState {
             account: None,
             face: None,
             face_image: None,
+            face_square: None,
             face_checked: None,
+            pictures: HashMap::new(),
             builds: Vec::new(),
             selected: None,
             sync: None,
@@ -875,6 +880,7 @@ impl App {
                     model.error = trouble;
                 }
                 self.render();
+                self.request_pictures();
                 self.spawn(|app| async move { app.refresh_players().await });
                 self.spawn(|app| async move { app.refresh_news().await });
                 self.spawn(|app| async move { app.refresh_face(true).await });
@@ -938,7 +944,9 @@ impl App {
         model.selected = None;
         model.face = None;
         model.face_image = None;
+        model.face_square = None;
         model.face_checked = None;
+        model.pictures.clear();
         model.players = None;
         model.news.clear();
         model.news_banners.clear();
@@ -1353,6 +1361,42 @@ impl App {
         }
     }
 
+    fn request_pictures(self: &Rc<Self>) {
+        let wanted: Vec<(Vec<u8>, ObjectRef)> = {
+            let mut model = self.model.borrow_mut();
+            let wanted: Vec<(Vec<u8>, ObjectRef)> = model
+                .builds
+                .iter()
+                .filter_map(|build| Some((picture_key(build)?, build.banner.clone()?)))
+                .filter(|(key, _)| !model.pictures.contains_key(key))
+                .collect();
+            for (key, _) in &wanted {
+                model.pictures.insert(key.clone(), None);
+            }
+            wanted
+        };
+        for (key, banner) in wanted {
+            self.spawn(move |app| async move {
+                let state = app.state.clone();
+                let bytes =
+                    on_core(async move { commands::build_picture(&state, banner).await }).await;
+                let picture = bytes.ok().as_deref().and_then(media::picture_bytes);
+                {
+                    let mut model = app.model.borrow_mut();
+                    match picture {
+                        Some(picture) => {
+                            model.pictures.insert(key, Some(picture));
+                        }
+                        None => {
+                            model.pictures.remove(&key);
+                        }
+                    }
+                }
+                app.render();
+            });
+        }
+    }
+
     async fn refresh_builds(self: &Rc<Self>) {
         if self.model.borrow().phase != Phase::Home {
             return;
@@ -1385,6 +1429,7 @@ impl App {
         model.builds = builds;
         drop(model);
         self.render();
+        self.request_pictures();
     }
 
     fn remember_seen(&self, seen: Vec<String>) {
@@ -1455,6 +1500,9 @@ impl App {
             model.face_image = face
                 .as_deref()
                 .and_then(|uri| media::avatar(uri, FACE_PIXELS));
+            model.face_square = face
+                .as_deref()
+                .and_then(|uri| media::square_avatar(uri, FACE_PIXELS));
             model.face = face;
         }
         drop(model);
@@ -1696,6 +1744,7 @@ impl App {
                     model.sync = None;
                 }
                 self.render();
+                self.request_pictures();
             }
             Err(message) => self.sync_failed(Problem::plain(message)),
         }
@@ -2036,6 +2085,9 @@ impl App {
         if let Some(face) = &model.face_image {
             store.set_face(face.clone());
         }
+        if let Some(face) = &model.face_square {
+            store.set_face_square(face.clone());
+        }
         store.set_menu_open(model.menu_open);
         store.set_multi_account(model.accounts.multi_account);
         store.set_max_accounts(model.accounts.max_accounts as i32);
@@ -2043,7 +2095,7 @@ impl App {
         let items: Vec<BuildItem> = model
             .builds
             .iter()
-            .map(|build| build_item(build, model.players.as_ref()))
+            .map(|build| build_item(build, model.players.as_ref(), &model.pictures))
             .collect();
         let selected = model.selected.clone().unwrap_or_default();
         let current = items
@@ -2362,8 +2414,23 @@ fn loader_label(loader: &str) -> String {
     }
 }
 
-fn build_item(build: &BuildDto, players: Option<&PlayerCounts>) -> BuildItem {
+fn picture_key(build: &BuildDto) -> Option<Vec<u8>> {
+    build
+        .banner
+        .as_ref()
+        .and_then(|banner| banner.hash.as_ref())
+        .map(|hash| hash.value.clone())
+}
+
+fn build_item(
+    build: &BuildDto,
+    players: Option<&PlayerCounts>,
+    pictures: &HashMap<Vec<u8>, Option<slint::Image>>,
+) -> BuildItem {
     let block = block_of(build);
+    let banner = picture_key(build)
+        .and_then(|key| pictures.get(&key))
+        .and_then(Option::clone);
     let online = players
         .and_then(|players| players.per_build.get(&build.name))
         .filter(|players| players.max > 0);
@@ -2379,6 +2446,8 @@ fn build_item(build: &BuildDto, players: Option<&PlayerCounts>) -> BuildItem {
         size: format::bytes(build.size_bytes).into(),
         tagline: build.tagline.as_str().into(),
         description: build.description.as_str().into(),
+        has_banner: banner.is_some(),
+        banner: banner.unwrap_or_default(),
         install: match build.install {
             InstallState::Installed => Install::Installed,
             InstallState::Outdated => Install::Outdated,

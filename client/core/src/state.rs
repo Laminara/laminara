@@ -14,7 +14,7 @@ use crate::launch::{extract_natives, game_command, LaunchInputs};
 use crate::manifest::{verify_and_decode, VerifiedManifest};
 use crate::paths::LaminaraPaths;
 use crate::proto::api::v1::{ProfileSummary, Tokens};
-use crate::proto::core::v1::LauncherRelease;
+use crate::proto::core::v1::{LauncherRelease, ObjectRef};
 use crate::sync::{self, SyncOutcome, SyncProgress};
 use crate::transport::Transport;
 use crate::update;
@@ -47,6 +47,7 @@ fn report_context() -> (std::collections::HashMap<String, String>, i64) {
     (details, happened_at_unix_nanos)
 }
 
+const MAX_PICTURE_BYTES: u64 = 4 << 20;
 const MANIFEST_ATTEMPTS: u32 = 3;
 const MANIFEST_RETRY_FIRST: std::time::Duration = std::time::Duration::from_secs(1);
 const MANIFEST_RETRY_LONGEST: std::time::Duration = std::time::Duration::from_secs(4);
@@ -319,6 +320,38 @@ impl Core {
 
     pub async fn list_profiles(&self) -> Result<Vec<ProfileSummary>, CoreError> {
         self.pool.list_profiles().await
+    }
+
+    pub async fn picture(&self, object: &ObjectRef) -> Result<Vec<u8>, CoreError> {
+        let hash = object
+            .hash
+            .as_ref()
+            .ok_or_else(|| CoreError::Sync("у картинки сборки нет хеша".into()))?;
+        if object.size > MAX_PICTURE_BYTES {
+            return Err(CoreError::Sync(format!(
+                "картинка сборки весит {} байт, больше допустимого",
+                object.size
+            )));
+        }
+        let key = crate::manifest::object_key(hash.algo, &hash.value)?;
+        let base = self.current_base_url().ok_or(CoreError::NoEndpoint)?;
+        let url = format!("{}/objects/{}", base.trim_end_matches('/'), key);
+        let body = self
+            .transport
+            .authorize(self.transport.client().get(&url))
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(|e| CoreError::Transport(crate::error::describe(&e)))?
+            .bytes()
+            .await
+            .map_err(|e| CoreError::Transport(crate::error::describe(&e)))?;
+        if body.len() as u64 != object.size
+            || blake3::hash(&body).as_bytes() != hash.value.as_slice()
+        {
+            return Err(CoreError::Sync("картинка сборки пришла испорченной".into()));
+        }
+        Ok(body.to_vec())
     }
 
     pub async fn verified_manifest(

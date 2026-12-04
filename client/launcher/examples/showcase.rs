@@ -313,6 +313,7 @@ fn home(window: &MainWindow) {
     store.set_account_initial("M".into());
     store.set_has_face(true);
     store.set_face(laminara::media::avatar(&face_uri(), scene::FACE_PIXELS).unwrap());
+    store.set_face_square(laminara::media::square_avatar(&face_uri(), scene::FACE_PIXELS).unwrap());
     store.set_multi_account(true);
     store.set_max_accounts(5);
     store.set_selected(items[0].name.clone());

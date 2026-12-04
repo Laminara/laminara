@@ -3,6 +3,7 @@ syntax = "proto3";
 package laminara.api.v1;
 
 import "laminara/api/v1/machine.proto";
+import "laminara/core/v1/core.proto";
 import "laminara/core/v1/platform.proto";
 
 message Tokens {
@@ -58,6 +59,7 @@ message ProfileSummary {
   string minecraft_version = 10;
   string tagline = 11;
   string description = 12;
+  laminara.core.v1.ObjectRef banner = 13;
 }
 
 message ListProfilesRequest {

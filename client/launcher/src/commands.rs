@@ -13,7 +13,7 @@ use laminara_core::CoreError;
 use laminara_core::features::FeatureSelection;
 use laminara_core::gamelog::GameLine;
 use laminara_core::launch::LAUNCH_PROFILE_NAME;
-use laminara_core::proto::core::v1::FeatureModel;
+use laminara_core::proto::core::v1::{FeatureModel, ObjectRef};
 use laminara_core::slp;
 use laminara_core::sync::SyncProgress;
 
@@ -46,6 +46,7 @@ pub struct BuildDto {
     pub lock_reason: Option<String>,
     pub tagline: String,
     pub description: String,
+    pub banner: Option<ObjectRef>,
 }
 
 pub enum SyncEvent {
@@ -479,6 +480,13 @@ pub struct NewsItemDto {
     pub banner_data_uri: Option<String>,
 }
 
+pub async fn build_picture(state: &AppState, banner: ObjectRef) -> Result<Vec<u8>, String> {
+    state.core.picture(&banner).await.map_err(|e| {
+        tracing::warn!("картинка сборки не скачалась: {e}");
+        e.to_string()
+    })
+}
+
 pub async fn news(state: &AppState) -> Result<Vec<NewsItemDto>, String> {
     let items = match state.core.news().await {
         Ok(items) => items,
@@ -605,6 +613,7 @@ pub async fn list_builds(state: &AppState) -> Result<Vec<BuildDto>, String> {
             },
             tagline: profile.tagline.trim().to_string(),
             description: profile.description.trim().to_string(),
+            banner: profile.banner,
         })
         .collect())
 }
