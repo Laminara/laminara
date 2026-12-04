@@ -46,6 +46,10 @@ pub struct SyncProgress {
     pub current_path: Option<String>,
 }
 
+pub mod integrity;
+
+pub use integrity::{IntegrityWatch, Violation, ViolationKind};
+
 #[derive(Debug, Default, Clone)]
 pub struct SyncOutcome {
     pub downloaded: u64,
@@ -166,14 +170,14 @@ pub(crate) fn save_ledger(path: &Path, ledger: &Ledger) -> Result<(), CoreError>
     Ok(())
 }
 
-enum Hasher {
+pub(crate) enum Hasher {
     Blake3(Box<blake3::Hasher>),
     Sha256(sha2::Sha256),
     Sha1(sha1::Sha1),
 }
 
 impl Hasher {
-    fn for_algo(algo: i32) -> Result<Hasher, CoreError> {
+    pub(crate) fn for_algo(algo: i32) -> Result<Hasher, CoreError> {
         match HashAlgo::try_from(algo) {
             Ok(HashAlgo::Blake3) => Ok(Hasher::Blake3(Box::new(blake3::Hasher::new()))),
             Ok(HashAlgo::Sha256) => Ok(Hasher::Sha256(sha2::Sha256::new())),
@@ -183,7 +187,7 @@ impl Hasher {
             ))),
         }
     }
-    fn update(&mut self, data: &[u8]) {
+    pub(crate) fn update(&mut self, data: &[u8]) {
         match self {
             Hasher::Blake3(h) => {
                 h.update(data);
@@ -192,7 +196,7 @@ impl Hasher {
             Hasher::Sha1(h) => h.update(data),
         }
     }
-    fn finalize_hex(self) -> String {
+    pub(crate) fn finalize_hex(self) -> String {
         match self {
             Hasher::Blake3(h) => h.finalize().to_hex().to_string(),
             Hasher::Sha256(h) => hex::encode(h.finalize()),
@@ -1203,7 +1207,17 @@ pub async fn sync(
         );
     }
 
-    let pruned = prune(profile_dir, &previous, &current_paths)?;
+    // Папки групп с сервера: пустые тоже должны существовать у клиента.
+    materialize_directory_hints(profile_dir, &manifest.directory_hints, &current_paths)?;
+
+    let pruned = prune(
+        profile_dir,
+        &previous,
+        &current_paths,
+        &manifest.verify_exclusion,
+        &manifest.live_verify,
+        &manifest.directory_hints,
+    )?;
 
     save_ledger(&ledger_path, &ledger)?;
     mark_finished(state_dir)?;
@@ -1580,6 +1594,9 @@ fn prune(
     profile_dir: &Path,
     previous: &Ledger,
     current: &HashSet<String>,
+    exclusions: &[String],
+    verify: &[String],
+    directory_hints: &[String],
 ) -> Result<u64, CoreError> {
     let aliases: HashMap<_, _> = current
         .iter()
@@ -1592,6 +1609,10 @@ fn prune(
             || entry.class == FilePolicy::UserWritable as i32
             || entry.released
         {
+            continue;
+        }
+        // Исключённые пути не учитываются ни в каких проверках: не удаляем.
+        if crate::pattern::matches_any(path, exclusions) {
             continue;
         }
         let target = profile_dir.join(path);
@@ -1613,7 +1634,238 @@ fn prune(
             pruned += 1;
         }
     }
+    // Зеркальная чистка зон liveVerify: папка, указанная в группе,
+    // обязана прийти клиенту в том виде, в каком лежит на сервере.
+    pruned += prune_unmanaged(
+        profile_dir,
+        current,
+        &aliases,
+        exclusions,
+        verify,
+        directory_hints,
+    )?;
     Ok(pruned)
+}
+
+/// Убирает из зон liveVerify чужие файлы и пустые папки, которых нет
+/// на сервере. Леджер знает только файлы, ставшие самим лаунчером, поэтому
+/// подкинутый игроком в защищаемую папку файл иначе переживал бы каждую
+/// синхронизацию — и игра падала бы от живой проверки снова и снова.
+fn prune_unmanaged(
+    profile_dir: &Path,
+    current: &HashSet<String>,
+    aliases: &HashMap<String, &String>,
+    exclusions: &[String],
+    verify: &[String],
+    directory_hints: &[String],
+) -> Result<u64, CoreError> {
+    if verify.is_empty() {
+        return Ok(0);
+    }
+    let hints: HashSet<&str> = directory_hints.iter().map(String::as_str).collect();
+    let mut pruned = 0;
+    for root in verify_prune_roots(profile_dir, current, verify, directory_hints) {
+        pruned += prune_unmanaged_dir(
+            profile_dir, &root, current, aliases, exclusions, verify, &hints,
+        )?;
+    }
+    Ok(pruned)
+}
+
+/// Корни обхода зон проверки: верхние каталоги файлов манифеста,
+/// сами подсказки и литеральные префиксы шаблонов вида `mods/`.
+/// Шаблон с ведущим `**` может накрыть что угодно — тогда обходим
+/// весь профиль, иначе чужой файл в такой зоне уходил бы только
+/// в живую проверку и снова приводил к циклу крашей.
+fn verify_prune_roots(
+    profile_dir: &Path,
+    current: &HashSet<String>,
+    verify: &[String],
+    directory_hints: &[String],
+) -> Vec<PathBuf> {
+    let mut tops: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut whole_profile = false;
+    for pattern in verify {
+        if let Some(prefix) = literal_folder_prefix(pattern) {
+            tops.insert(prefix);
+        } else if pattern.trim() == "**" || pattern.trim().starts_with("**/") {
+            whole_profile = true;
+        }
+    }
+    for path in current {
+        if crate::pattern::matches_any(path, verify) {
+            if let Some(top) = path.split('/').next() {
+                tops.insert(top.to_string());
+            }
+        }
+    }
+    for hint in directory_hints {
+        if let Some(top) = hint.split('/').next() {
+            tops.insert(top.to_string());
+        }
+    }
+    let mut roots: Vec<PathBuf> = tops
+        .into_iter()
+        .map(|top| profile_dir.join(top))
+        .filter(|root| {
+            std::fs::symlink_metadata(root)
+                .is_ok_and(|metadata| metadata.is_dir() && !safety::is_link(&metadata))
+        })
+        .collect();
+    if whole_profile {
+        roots.push(profile_dir.to_path_buf());
+    }
+    roots
+}
+
+/// Литеральный префикс шаблона-папки: `mods/` → `mods`,
+/// `config/anticheat/**` → `config/anticheat`. Маски (`**/x/**`,
+/// `screenshots/*.png`) и точечные файлы дают `None` — это не конкретная
+/// папка, зеркальная чистка на них не распространяется.
+fn literal_folder_prefix(pattern: &str) -> Option<String> {
+    let pattern = pattern.trim();
+    let body = if let Some(rest) = pattern.strip_suffix("/**") {
+        rest.to_string()
+    } else if let Some(rest) = pattern.strip_suffix('/') {
+        rest.to_string()
+    } else {
+        return None;
+    };
+    if body.is_empty() || body.contains('*') || body.split('/').any(str::is_empty) {
+        return None;
+    }
+    Some(body)
+}
+
+fn relative_of(profile_dir: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(profile_dir).ok()?;
+    let text = relative.to_str()?.replace('\\', "/");
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+fn prune_unmanaged_dir(
+    profile_dir: &Path,
+    dir: &Path,
+    current: &HashSet<String>,
+    aliases: &HashMap<String, &String>,
+    exclusions: &[String],
+    verify: &[String],
+    hints: &HashSet<&str>,
+) -> Result<u64, CoreError> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(0);
+    };
+    let mut pruned = 0;
+    let mut survivors = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(relative) = relative_of(profile_dir, &path) else {
+            survivors = true;
+            continue;
+        };
+        // Клиентское состояние лаунчера не трогаем никогда.
+        if relative == ".laminara" || relative.starts_with(".laminara/") {
+            survivors = true;
+            continue;
+        }
+        // DirEntry::metadata не следует по ссылкам — это lstat.
+        let Ok(metadata) = entry.metadata() else {
+            survivors = true;
+            continue;
+        };
+        if safety::is_link(&metadata) {
+            // Ссылки не удаляем и внутрь не ходим.
+            survivors = true;
+            continue;
+        }
+        if metadata.is_dir() {
+            if crate::pattern::matches_any(&relative, exclusions) {
+                survivors = true;
+                continue;
+            }
+            pruned += prune_unmanaged_dir(
+                profile_dir, &path, current, aliases, exclusions, verify, hints,
+            )?;
+            if std::fs::symlink_metadata(&path).is_ok() {
+                survivors = true;
+            }
+            continue;
+        }
+        if !metadata.is_file() {
+            survivors = true;
+            continue;
+        }
+        // Файл из манифеста (в том числе в другом регистре — тот же файл
+        // на регистронезависимых файловых системах) остаётся на месте.
+        let known = current.contains(&relative)
+            || aliases
+                .get(&relative.to_uppercase())
+                .is_some_and(|canonical| {
+                    safety::same_entry(&path, &profile_dir.join(canonical)).unwrap_or(false)
+                });
+        if known {
+            survivors = true;
+            continue;
+        }
+        // Исключённые пути не учитываются ни в каких проверках.
+        if crate::pattern::matches_any(&relative, exclusions) {
+            survivors = true;
+            continue;
+        }
+        if crate::pattern::matches_any(&relative, verify) {
+            // Чужой файл в проверяемой папке: снести до запуска игры.
+            safety::check_parents(profile_dir, &path, false)?;
+            safety::regular_metadata(&path)?;
+            if safety::remove_file(&path)? {
+                pruned += 1;
+            }
+            continue;
+        }
+        survivors = true;
+    }
+    if !survivors {
+        if let Some(relative) = relative_of(profile_dir, dir) {
+            let removable = crate::pattern::matches_any(&relative, verify)
+                && !crate::pattern::matches_any(&relative, exclusions)
+                && !hints.contains(relative.as_str())
+                && relative != ".laminara";
+            if removable && safety::remove_dir(dir)? {
+                pruned += 1;
+            }
+        }
+    }
+    Ok(pruned)
+}
+
+/// Создаёт пустые папки liveVerify-групп по подсказкам сервера:
+/// файлы манифеста задают только непустые каталоги, а зеркальность
+/// требует и пустых — ровно как на сервере.
+fn materialize_directory_hints(
+    profile_dir: &Path,
+    directory_hints: &[String],
+    current: &HashSet<String>,
+) -> Result<(), CoreError> {
+    for hint in directory_hints {
+        validate_manifest_path(hint)?;
+        if current.contains(hint) {
+            return Err(CoreError::Sync(format!(
+                "подсказка папки {hint} совпадает с файлом манифеста"
+            )));
+        }
+        let target = profile_dir.join(hint);
+        safety::check_parents(profile_dir, &target, true)?;
+        std::fs::create_dir_all(&target).map_err(|error| {
+            CoreError::Sync(format!(
+                "не создать папку группы {}: {error}",
+                target.display()
+            ))
+        })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2833,7 +3085,7 @@ mod tests {
             },
         );
 
-        let pruned = prune(profile, &previous, &HashSet::new()).unwrap();
+        let pruned = prune(profile, &previous, &HashSet::new(), &[], &[], &[]).unwrap();
         assert_eq!(pruned, 1);
         assert!(
             !enforced_target.exists(),
@@ -2844,6 +3096,302 @@ mod tests {
             "user_writable file must be preserved"
         );
     }
+
+    fn ledger_entry(class: FilePolicy) -> OwnedEntry {
+        OwnedEntry {
+            object_hash: String::new(),
+            class: class as i32,
+            placement: Placement::Copy,
+            released: false,
+            size: 0,
+            algo: 0,
+        }
+    }
+
+    #[test]
+    fn prune_spares_verify_exclusion_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+
+        // Оба файла были в предыдущем манифесте (enforced), но новый манифест
+        // перевёл mods/.index/ и tech/ в verifyExclusion: файлы остаются как есть.
+        let excluded_one = "mods/.index/cache.bin";
+        let excluded_two = "tech/notes.txt";
+        for path in [excluded_one, excluded_two] {
+            let target = profile.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"data").unwrap();
+        }
+
+        let mut previous: Ledger = BTreeMap::new();
+        previous.insert(excluded_one.to_string(), ledger_entry(FilePolicy::Enforced));
+        previous.insert(excluded_two.to_string(), ledger_entry(FilePolicy::Enforced));
+
+        let pruned = prune(
+            profile,
+            &previous,
+            &HashSet::new(),
+            &["mods/.index/".to_string(), "tech/".to_string()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(pruned, 0, "excluded paths must never be pruned");
+        assert!(profile.join(excluded_one).exists());
+        assert!(profile.join(excluded_two).exists());
+    }
+
+    #[test]
+    fn prune_still_removes_paths_outside_exclusions() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+
+        let stale = "mods/stale.jar";
+        let target = profile.join(stale);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"old").unwrap();
+
+        let mut previous: Ledger = BTreeMap::new();
+        previous.insert(stale.to_string(), ledger_entry(FilePolicy::Enforced));
+
+        let pruned = prune(
+            profile,
+            &previous,
+            &HashSet::new(),
+            &["mods/.index/".to_string()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(pruned, 1, "path outside exclusions must be pruned");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn exclusion_covers_whole_directory_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+
+        let nested = "mods/.index/cache/deep/file.bin";
+        let target = profile.join(nested);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::write(&target, b"deep").unwrap();
+
+        let mut previous: Ledger = BTreeMap::new();
+        previous.insert(nested.to_string(), ledger_entry(FilePolicy::Enforced));
+
+        let pruned = prune(
+            profile,
+            &previous,
+            &HashSet::new(),
+            &["mods/.index/".to_string()],
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(pruned, 0, "nested files inside exclusion must survive");
+        assert!(target.exists());
+    }
+
+    #[test]
+    fn prune_removes_foreign_files_from_verify_zones() {
+        // Регрессия: чужой файл, подкинутый в mods/ мимо лаунчера, не был
+        // в прошлом леджере — старый prune его не трогал, игра запускалась
+        // и падала от живой проверки снова и снова.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        for path in [
+            "mods/a.jar",
+            "mods/Текстовый документ.txt",
+            "tech/notes.txt",
+            "config/options.txt",
+        ] {
+            let target = profile.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"data").unwrap();
+        }
+        let mut current = HashSet::new();
+        current.insert("mods/a.jar".to_string());
+        current.insert("config/options.txt".to_string());
+
+        let pruned = prune(
+            profile,
+            &BTreeMap::new(),
+            &current,
+            &["tech/".to_string()],
+            &["mods/".to_string()],
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(pruned, 1, "foreign file inside the verify folder must go");
+        assert!(profile.join("mods/a.jar").exists(), "manifest file stays");
+        assert!(
+            profile.join("config/options.txt").exists(),
+            "files outside verify zones are none of our business"
+        );
+        assert!(
+            profile.join("tech/notes.txt").exists(),
+            "exclusion zones belong to the player"
+        );
+        assert!(
+            !profile.join("mods/Текстовый документ.txt").exists(),
+            "foreign file must be removed before the game starts"
+        );
+    }
+
+    #[test]
+    fn prune_mirrors_verify_folder_structure() {
+        // Папка группы — зеркало сервера: чужие пустые каталоги уходят,
+        // подсказанные сервером — остаются, исключённые не трогаются.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        for dir in ["mods/cheats", "mods/серверная/пустая", "tech/local"] {
+            std::fs::create_dir_all(profile.join(dir)).unwrap();
+        }
+        std::fs::write(profile.join("mods/a.jar"), b"alpha").unwrap();
+        std::fs::write(profile.join("tech/notes.txt"), b"local").unwrap();
+        let mut current = HashSet::new();
+        current.insert("mods/a.jar".to_string());
+
+        let pruned = prune(
+            profile,
+            &BTreeMap::new(),
+            &current,
+            &["tech/".to_string()],
+            &["mods/".to_string()],
+            &["mods/серверная/пустая".to_string()],
+        )
+        .unwrap();
+
+        assert_eq!(pruned, 1, "only the foreign empty dir counts as pruned");
+        assert!(!profile.join("mods/cheats").exists(), "foreign empty dir goes");
+        assert!(
+            profile.join("mods/серверная/пустая").exists(),
+            "server-hinted empty dir stays"
+        );
+        assert!(
+            profile.join("tech/local").exists(),
+            "exclusion zone dirs stay"
+        );
+        assert!(profile.join("mods").exists(), "non-empty group folder stays");
+    }
+
+    #[test]
+    fn prune_removes_verify_root_emptied_by_the_server() {
+        // Сервер убрал папку группы целиком: файл уходит по леджеру,
+        // осиротевший пустой каталог — зеркальной чисткой.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        std::fs::create_dir_all(profile.join("servermods")).unwrap();
+        std::fs::write(profile.join("servermods/old.jar"), b"old").unwrap();
+        let mut previous: Ledger = BTreeMap::new();
+        previous.insert(
+            "servermods/old.jar".to_string(),
+            ledger_entry(FilePolicy::Enforced),
+        );
+
+        let pruned = prune(
+            profile,
+            &previous,
+            &HashSet::new(),
+            &[],
+            &["servermods/".to_string()],
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(pruned, 2, "stale file and orphaned dir both go");
+        assert!(!profile.join("servermods").exists());
+    }
+
+    #[test]
+    fn prune_spares_foreign_files_outside_folder_patterns() {
+        // Глоб вроде screenshots/*.png — не папка: заметки рядом живут.
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        for path in ["screenshots/a.png", "screenshots/notes.txt"] {
+            let target = profile.join(path);
+            std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+            std::fs::write(&target, b"data").unwrap();
+        }
+        let mut current = HashSet::new();
+        current.insert("screenshots/a.png".to_string());
+
+        let pruned = prune(
+            profile,
+            &BTreeMap::new(),
+            &current,
+            &[],
+            &["screenshots/*.png".to_string()],
+            &[],
+        )
+        .unwrap();
+
+        assert_eq!(pruned, 0, "file globs do not mirror folders");
+        assert!(profile.join("screenshots/notes.txt").exists());
+        assert!(profile.join("screenshots/a.png").exists());
+    }
+
+    #[test]
+    fn literal_folder_prefixes_recognize_only_real_folders() {
+        assert_eq!(literal_folder_prefix("mods/"), Some("mods".to_string()));
+        assert_eq!(
+            literal_folder_prefix("mods/**"),
+            Some("mods".to_string())
+        );
+        assert_eq!(
+            literal_folder_prefix("config/anticheat/**"),
+            Some("config/anticheat".to_string())
+        );
+        assert_eq!(literal_folder_prefix("mods"), None, "bare path is not a folder");
+        assert_eq!(literal_folder_prefix("**/mymods/**"), None);
+        assert_eq!(literal_folder_prefix("screenshots/*.png"), None);
+        assert_eq!(literal_folder_prefix("/"), None);
+    }
+    #[tokio::test]
+    async fn sync_mirrors_verify_folders_and_creates_server_hints() {
+        let content = patterned(4096);
+        let server = object_server(content.clone(), vec![Reply::Serve]).await;
+        let temp = tempfile::tempdir().unwrap();
+        let mut manifest = one_file_manifest("servermods/a.jar", &content);
+        manifest.live_verify = vec!["servermods/".to_string()];
+        manifest.verify_exclusion = vec!["tech/".to_string()];
+        manifest.directory_hints = vec!["servermods/пустая".to_string()];
+
+        let (outcome, _) = sync_one(&server.base_url, temp.path(), &manifest).await;
+        outcome.expect("first sync must succeed");
+        assert!(temp.path().join("build/servermods/a.jar").exists());
+        assert!(
+            temp.path().join("build/servermods/пустая").exists(),
+            "пустая папка с сервера должна появиться у клиента"
+        );
+
+        // Игрок подкинул чужой файл в защищаемую папку и завёл чужую подпапку.
+        std::fs::write(temp.path().join("build/servermods/чит.jar"), b"evil").unwrap();
+        std::fs::create_dir_all(temp.path().join("build/servermods/cheats")).unwrap();
+        std::fs::create_dir_all(temp.path().join("build/tech")).unwrap();
+        std::fs::write(temp.path().join("build/tech/local.txt"), b"mine").unwrap();
+
+        let (second, _) = sync_one(&server.base_url, temp.path(), &manifest).await;
+        let second = second.expect("second sync must succeed");
+        assert_eq!(
+            second.pruned, 2,
+            "чужой файл и чужая пустая папка должны уйти до запуска игры"
+        );
+        assert!(!temp.path().join("build/servermods/чит.jar").exists());
+        assert!(!temp.path().join("build/servermods/cheats").exists());
+        assert!(
+            temp.path().join("build/servermods/пустая").exists(),
+            "подсказанная сервером папка остаётся"
+        );
+        assert!(
+            temp.path().join("build/tech/local.txt").exists(),
+            "техническая папка игрока не трогается"
+        );
+        assert!(temp.path().join("build/servermods/a.jar").exists());
+    }
+
     #[tokio::test]
     async fn corrupted_cache_is_verified_and_replaced_using_the_existing_partial() {
         for algo in [HashAlgo::Blake3, HashAlgo::Sha256, HashAlgo::Sha1] {

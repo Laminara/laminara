@@ -30,6 +30,7 @@ rand = "0.8"
 sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 same-file = "1.0.6"
+notify = "8"
 reflink-copy = "0.1.30"
 flate2 = "1.1.9"
 tar = "0.4.46"
@@ -41,6 +42,7 @@ png = "0.18.1"
 
 [target.'cfg(windows)'.dependencies]
 winapi-util = "0.1.11"
+windows-sys = { version = "0.60", features = ["Win32_System_JobObjects", "Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

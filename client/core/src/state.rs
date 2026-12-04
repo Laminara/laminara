@@ -517,6 +517,18 @@ impl Core {
         offload(move || Ok(sync::verify_installed(&profile_dir, &state_dir))).await
     }
 
+    /// Живой контроль liveVerify-групп этой сборки. `None` — следить не за чем.
+    pub async fn integrity_watch(
+        &self,
+        profile: &str,
+    ) -> Result<Option<crate::sync::IntegrityWatch>, CoreError> {
+        let manifest = match self.cached_manifest(profile) {
+            Some(manifest) => manifest,
+            None => self.verified_manifest(profile).await?,
+        };
+        crate::sync::IntegrityWatch::start(&manifest.manifest, &self.profile_dir(profile))
+    }
+
     pub async fn discard_broken(&self, profile: &str, deep: bool) -> Result<u64, CoreError> {
         let profile_dir = self.profile_dir(profile);
         let state_dir = self.state_dir(profile);

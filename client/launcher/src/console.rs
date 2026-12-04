@@ -24,7 +24,12 @@ pub struct GameExit {
     pub stopped: bool,
 }
 
-pub fn watch(state: Arc<AppState>, build: &str, mut child: Child) -> RunningGame {
+pub fn watch(
+    state: Arc<AppState>,
+    build: &str,
+    mut child: Child,
+    integrity: Option<laminara_core::sync::IntegrityWatch>,
+) -> RunningGame {
     let log = state.game_log.clone();
     let session = lock(&log).begin(build);
     let token = CancellationToken::new();
@@ -63,6 +68,30 @@ pub fn watch(state: Arc<AppState>, build: &str, mut child: Child) -> RunningGame
         let (status, stopped) = tokio::select! {
             status = child.wait() => (status.ok(), false),
             _ = cancelled.cancelled() => {
+                let _ = child.kill().await;
+                (child.wait().await.ok(), true)
+            }
+            violation = async {
+                match &integrity {
+                    Some(watch) => watch.violated().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(violation) = violation {
+                    tracing::error!(
+                        path = %violation.path,
+                        kind = violation.kind.label(),
+                        "защита целостности: игра остановлена"
+                    );
+                    lock(&log).record(
+                        Stream::Out,
+                        format!(
+                            "ЗАЩИТА ЦЕЛОСТНОСТИ: {} ({}) — игра остановлена лаунчером",
+                            violation.path,
+                            violation.kind.label()
+                        ),
+                    );
+                }
                 let _ = child.kill().await;
                 (child.wait().await.ok(), true)
             }

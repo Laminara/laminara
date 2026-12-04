@@ -818,7 +818,14 @@ pub async fn launch(state: &Arc<AppState>, profile: String) -> Result<u64, Failu
         .await
         .map_err(|e| player_error(&format!("launch failed for {profile}"), e))?;
 
-    let game = console::watch(state.clone(), &profile, child);
+    let integrity = match state.core.integrity_watch(&profile).await {
+        Ok(integrity) => integrity,
+        Err(error) => {
+            tracing::warn!("integrity watch for {profile} unavailable: {error}");
+            None
+        }
+    };
+    let game = console::watch(state.clone(), &profile, child, integrity);
     let session = game.session;
     *running = Some(game);
     drop(running);

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,6 +17,35 @@ import (
 )
 
 var launchCriticalPrefixes = []string{"mods/", "libraries/", "versions/", "runtime/", "assets/"}
+
+var launchCriticalDirs = []string{"mods", "libraries", "versions", "runtime", "assets"}
+
+// validateExclusionPaths отклоняет исключение корневых .jar — без них игра не запустится.
+func validateExclusionPaths(excluded []string) error {
+	for _, path := range excluded {
+		if strings.HasSuffix(path, ".jar") && !strings.Contains(path, "/") {
+			return fmt.Errorf("verifyExclusion вырезает из сборки %s, без которого игра не запустится", path)
+		}
+	}
+	return nil
+}
+
+// validateExclusionCoverage отклоняет шаблоны, накрывающие критические
+// каталоги целиком (mods/, libraries/, versions/, runtime/, assets/).
+// Точечные поддеревья вроде mods/.index/ разрешены.
+func validateExclusionCoverage(exclusion []string) error {
+	for _, pattern := range exclusion {
+		for _, dir := range launchCriticalDirs {
+			covers := pathpolicy.Match(pattern, dir+"/_probe_") ||
+				pathpolicy.Match(pattern, dir+"/_probe_/_probe_") ||
+				pathpolicy.Match(pattern, dir+"/_probe_.jar")
+			if covers {
+				return fmt.Errorf("verifyExclusion %q накрывает каталог %s целиком, без него игра не запустится; исключайте поддеревья, например %s/.index/", pattern, dir, dir)
+			}
+		}
+	}
+	return nil
+}
 
 func validatePolicies(files []*corev1.ManifestFile) error {
 	var offenders []string
@@ -83,7 +113,9 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 	}
 	collected := map[string]*corev1.ManifestFile{}
 	var order []string
+	var excluded []string
 	var indexed int
+	var dirPaths []string
 
 	take := func(root string, skipShared bool) error {
 		return filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
@@ -96,6 +128,11 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 				}
 				if skipShared && p != root && d.Name() == platformsDirName && filepath.Dir(p) == root {
 					return filepath.SkipDir
+				}
+				if p != root {
+					if rel, err := filepath.Rel(root, p); err == nil {
+						dirPaths = append(dirPaths, filepath.ToSlash(rel))
+					}
 				}
 				return nil
 			}
@@ -110,6 +147,10 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 				return err
 			}
 			slashPath := filepath.ToSlash(rel)
+			if pathpolicy.MatchAny(slashPath, settings.VerifyExclusion) {
+				excluded = append(excluded, slashPath)
+				return nil
+			}
 			if skipShared && needed != nil && strings.HasPrefix(slashPath, librariesDir+"/") && !needed[slashPath] {
 				return nil
 			}
@@ -124,11 +165,12 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 			if _, seen := collected[slashPath]; !seen {
 				order = append(order, slashPath)
 			}
+			policy, _, _ := pathpolicy.ResolveGroups(slashPath, settings.VerifyExclusion, settings.LiveVerify, settings.Enforced, settings.UserWritable)
 			collected[slashPath] = &corev1.ManifestFile{
 				Path:       slashPath,
 				Object:     ref,
 				Executable: info.Mode()&0o111 != 0,
-				Policy:     pathpolicy.Resolve(slashPath, settings.UserWritable, settings.Enforced),
+				Policy:     policy,
 			}
 			indexed++
 			progress.Report(ctx, progress.Event{
@@ -155,7 +197,24 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 		files = append(files, file)
 		total += file.Object.Size
 	}
+	if err := pathpolicy.ValidatePatterns("verifyExclusion", settings.VerifyExclusion); err != nil {
+		return nil, err
+	}
+	if err := pathpolicy.ValidatePatterns("liveVerify", settings.LiveVerify); err != nil {
+		return nil, err
+	}
+	if err := validateExclusionPaths(excluded); err != nil {
+		return nil, err
+	}
+	if err := validateExclusionCoverage(settings.VerifyExclusion); err != nil {
+		return nil, err
+	}
 	if err := validatePolicies(files); err != nil {
+		return nil, err
+	}
+
+	directoryHints, err := verifyDirectoryHints(dirPaths, collected, settings)
+	if err != nil {
 		return nil, err
 	}
 
@@ -193,6 +252,9 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 		TotalSize:            total,
 		UserWritable:         settings.UserWritable,
 		Enforced:             settings.Enforced,
+		VerifyExclusion:      settings.VerifyExclusion,
+		LiveVerify:         settings.LiveVerify,
+		DirectoryHints:       directoryHints,
 		ServerAddress:        settings.ServerAddress,
 		Tagline:              settings.Tagline,
 		Description:          settings.Description,
@@ -212,6 +274,49 @@ const (
 	platformsDirName = "platforms"
 	librariesDir     = "libraries"
 )
+
+// verifyDirectoryHints выбирает пустые каталоги внутри liveVerify-групп.
+// Файлы манифеста создают на клиенте только непустые папки; подсказки
+// заставляют лаунчер воссоздать и пустые, чтобы папка группы пришла
+// игроку ровно в том виде, в каком лежит на сервере. Каталог считается
+// пустым, если под ним нет ни одного файла сборки.
+func verifyDirectoryHints(dirs []string, files map[string]*corev1.ManifestFile, settings Settings) ([]string, error) {
+	if len(settings.LiveVerify) == 0 || len(dirs) == 0 {
+		return nil, nil
+	}
+	fileUnder := func(dir string) bool {
+		prefix := dir + "/"
+		for path := range files {
+			if strings.HasPrefix(path, prefix) {
+				return true
+			}
+		}
+		return false
+	}
+	seen := map[string]bool{}
+	var hints []string
+	for _, dir := range dirs {
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		if !pathpolicy.MatchAny(dir, settings.LiveVerify) {
+			continue
+		}
+		if pathpolicy.MatchAny(dir, settings.VerifyExclusion) {
+			continue
+		}
+		if fileUnder(dir) {
+			continue
+		}
+		if err := pathpolicy.ValidatePatterns("directoryHints", []string{dir}); err != nil {
+			return nil, err
+		}
+		hints = append(hints, dir)
+	}
+	sort.Strings(hints)
+	return hints, nil
+}
 
 func neededLibraries(platformDir string, settings Settings) (map[string]bool, error) {
 	launch, err := readLaunchProfile(platformDir)

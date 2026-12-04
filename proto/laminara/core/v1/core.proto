@@ -103,9 +103,12 @@ message Manifest {
   repeated string classpath = 19;
   repeated string classpath_exclude = 20;
   string main_class = 21;
-  string tagline = 22;
-  string description = 23;
-  ObjectRef banner = 24;
+  repeated string verify_exclusion = 22;
+  repeated string live_verify = 23;
+  repeated string directory_hints = 24;
+  string tagline = 25;
+  string description = 26;
+  ObjectRef banner = 27;
 }
 
 message MirrorList {

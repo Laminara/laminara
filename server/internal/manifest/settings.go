@@ -35,6 +35,8 @@ var DefaultUserWritable = []string{
 type Settings struct {
 	UserWritable     []string     `json:"userWritable"`
 	Enforced         []string     `json:"enforced"`
+	VerifyExclusion  []string     `json:"verifyExclusion"`
+	LiveVerify     []string     `json:"liveVerify"`
 	ServerAddress    string       `json:"serverAddress"`
 	Tagline          string       `json:"tagline,omitempty"`
 	Description      string       `json:"description,omitempty"`
@@ -159,7 +161,7 @@ func EnsureDefaultSettings(root string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	settings := Settings{UserWritable: DefaultUserWritable, Enforced: []string{}, ServerAddress: ""}
+	settings := Settings{UserWritable: DefaultUserWritable, Enforced: []string{}, VerifyExclusion: []string{}, LiveVerify: []string{}, ServerAddress: ""}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return err

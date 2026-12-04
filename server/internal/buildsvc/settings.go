@@ -114,6 +114,8 @@ func buildSettingsSchema() []settings.Section {
 		{Key: "banner", Label: "Картинка", Kind: settings.KindText, Hint: "Путь к PNG, JPEG, GIF или WebP до 4 МБ, например .laminara/banner.png — папку .laminara игроки не скачивают"},
 		{Key: "userWritable", Label: "Файлы игрока", Kind: settings.KindList, Hint: "Пустой список: все файлы сборки проверяются и обновляются лаунчером."},
 		{Key: "enforced", Label: "Обязательные файлы", Kind: settings.KindList},
+		{Key: "verifyExclusion", Label: "Исключения обновлений", Kind: settings.KindList, Hint: "Папки и файлы, которые лаунчер полностью игнорирует: не проверяет, не качает и не удаляет. Для локальных технических папок клиента, например mods/.index/ или tech/."},
+		{Key: "liveVerify", Label: "Проверка в игре", Kind: settings.KindList, Hint: "Файлы и папки, за которыми лаунчер следит вживую во время игры: изменение, удаление или появление чужого файла останавливает игру. На старте ведут себя как обязательные файлы."},
 		{Key: "jvmArgs", Label: "Аргументы Java", Kind: settings.KindList},
 		{Key: "gameArgs", Label: "Аргументы игры", Kind: settings.KindList},
 		{Key: "classpath", Label: "Дополнительный classpath", Kind: settings.KindList},
