@@ -40,6 +40,7 @@ type Settings struct {
 	ServerAddress    string       `json:"serverAddress"`
 	Tagline          string       `json:"tagline,omitempty"`
 	Description      string       `json:"description,omitempty"`
+	Banner           string       `json:"banner,omitempty"`
 	Loader           string       `json:"loader"`
 	Install          string       `json:"install,omitempty"`
 	Compat           string       `json:"compat,omitempty"`

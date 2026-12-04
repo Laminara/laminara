@@ -188,6 +188,7 @@ func (s *Service) ListProfiles(ctx context.Context, req *connect.Request[apiv1.L
 			ServerAddress:    summary.ServerAddress,
 			Tagline:          summary.Tagline,
 			Description:      summary.Description,
+			Banner:           summary.Banner,
 			Loader:           summary.Loader,
 			HasFeatures:      summary.HasFeatures,
 			Platforms:        summary.Platforms,

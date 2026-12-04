@@ -102,6 +102,11 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 		return nil, err
 	}
 
+	banner, err := b.banner(ctx, settingsRoot, settings.Banner)
+	if err != nil {
+		return nil, err
+	}
+
 	needed, err := neededLibraries(sources.Platform, settings)
 	if err != nil {
 		return nil, err
@@ -253,6 +258,7 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 		ServerAddress:        settings.ServerAddress,
 		Tagline:              settings.Tagline,
 		Description:          settings.Description,
+		Banner:               banner,
 		Loader:               settings.Loader,
 		Features:             model,
 		Platform:             platform,

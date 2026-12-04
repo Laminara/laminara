@@ -103,18 +103,12 @@ message Manifest {
   repeated string classpath = 19;
   repeated string classpath_exclude = 20;
   string main_class = 21;
-  // Пути и шаблоны, которые лаунчер полностью игнорирует: не проверяет,
-  // не скачивает и не удаляет (локальные технические папки клиента).
   repeated string verify_exclusion = 22;
-  // Пути и шаблоны, которые проверяются вживую во время игры:
-  // изменение, удаление или появление чужого файла останавливает игру.
   repeated string live_verify = 23;
-  // Пустые папки внутри liveVerify-групп. Файлы манифеста задают только
-  // непустые каталоги, а эти подсказки заставляют лаунчер воссоздать и пустые,
-  // чтобы папка группы пришла клиенту ровно в том виде, в каком лежит на сервере.
   repeated string directory_hints = 24;
   string tagline = 25;
   string description = 26;
+  ObjectRef banner = 27;
 }
 
 message MirrorList {

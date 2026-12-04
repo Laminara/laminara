@@ -238,11 +238,23 @@ fn rounded(decoded: &DynamicImage, size: u32, radius: f32) -> Image {
 }
 
 pub fn avatar(data_uri: &str, size: u32) -> Option<Image> {
-    let mut face = decode(data_uri)?
-        .resize_exact(size, size, FilterType::Nearest)
-        .to_rgba8();
+    let mut face = face_pixels(data_uri, size)?;
     mask(&mut face, size as f32 / 2.0);
     Some(rgba(&DynamicImage::ImageRgba8(face)))
+}
+
+pub fn square_avatar(data_uri: &str, size: u32) -> Option<Image> {
+    Some(rgba(&DynamicImage::ImageRgba8(face_pixels(
+        data_uri, size,
+    )?)))
+}
+
+fn face_pixels(data_uri: &str, size: u32) -> Option<image::RgbaImage> {
+    Some(
+        decode(data_uri)?
+            .resize_exact(size, size, FilterType::Nearest)
+            .to_rgba8(),
+    )
 }
 
 fn decode(data_uri: &str) -> Option<DynamicImage> {
@@ -268,7 +280,11 @@ pub fn picture(data_uri: &str) -> Option<Image> {
     if data_uri.starts_with("data:image/svg") {
         return Image::load_from_svg_data(&bytes).ok();
     }
-    let decoded = image::load_from_memory(&bytes).ok()?;
+    picture_bytes(&bytes)
+}
+
+pub fn picture_bytes(bytes: &[u8]) -> Option<Image> {
+    let decoded = image::load_from_memory(bytes).ok()?;
     Some(rgba(&decoded))
 }
 
