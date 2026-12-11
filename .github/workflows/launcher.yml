@@ -130,3 +130,4 @@ jobs:
           name: release-${{ matrix.artifact }}
           path: release/*
           if-no-files-found: error
+          retention-days: 1

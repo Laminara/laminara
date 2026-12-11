@@ -81,6 +81,7 @@ jobs:
           name: release-server
           path: release/*
           if-no-files-found: error
+          retention-days: 1
 
   launcher:
     name: Лаунчер
