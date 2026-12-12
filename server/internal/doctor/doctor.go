@@ -40,6 +40,9 @@ var sections = []section{
 	{key: "hwid", title: "распознавание компьютеров", run: checkMachines},
 	{key: "access", title: "доступ к сборкам", run: checkAccess},
 	{key: "news", title: "новости", run: checkNews},
+	{key: "roles", title: "роли игроков", run: func(ctx context.Context, opts Options, probe *diag.Probe) {
+		opts.Config.Roles.Check(ctx, probe)
+	}},
 	{key: "console", title: "консоль в браузере", run: checkConsole},
 	{key: "launcher", title: "лаунчер", run: checkLauncher},
 	{key: "modules", title: "модули", run: checkModules},
