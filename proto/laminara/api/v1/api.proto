@@ -60,6 +60,8 @@ message ProfileSummary {
   string tagline = 11;
   string description = 12;
   laminara.core.v1.ObjectRef banner = 13;
+  string role = 14;
+  string role_color = 15;
 }
 
 message ListProfilesRequest {

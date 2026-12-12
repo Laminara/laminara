@@ -56,7 +56,7 @@ fn readable_ink(colour: Color) -> Color {
     if luminance > 0.6 { DARK_INK } else { WHITE }
 }
 
-fn parse(raw: &str) -> Option<Color> {
+pub fn parse(raw: &str) -> Option<Color> {
     let [red, green, blue, alpha] = csscolorparser::parse(raw.trim()).ok()?.to_rgba8();
     Some(Color::from_argb_u8(alpha, red, green, blue))
 }

@@ -30,6 +30,7 @@ import (
 	"github.com/laminara/laminara/server/internal/metrics"
 	"github.com/laminara/laminara/server/internal/news"
 	"github.com/laminara/laminara/server/internal/ratelimit"
+	"github.com/laminara/laminara/server/internal/roles"
 	"github.com/laminara/laminara/server/internal/selfupdate"
 	"github.com/laminara/laminara/server/internal/signing"
 	"github.com/laminara/laminara/server/internal/skin"
@@ -51,6 +52,7 @@ type Wired struct {
 	Signing       *signing.Keyring
 	Limits        *ratelimit.Guard
 	News          *news.Service
+	Roles         *roles.Service
 	Crashes       *crash.Service
 	Console       *webconsole.Service
 	PublicHandler http.Handler
@@ -140,6 +142,11 @@ func Build(cfg *config.Config) (*Wired, error) {
 	}
 	wired.News = announcements
 
+	wired.Roles, err = roles.New(cfg.Roles)
+	if err != nil {
+		return nil, err
+	}
+
 	crashes, err := crash.New(cfg.Crashes)
 	if err != nil {
 		return nil, err
@@ -212,6 +219,7 @@ func buildPublicHandler(cfg *config.Config, wired *Wired, backend storage.Backen
 			Machines: wired.Machines,
 			Limits:   wired.Limits,
 			News:     wired.News,
+			Roles:    wired.Roles,
 			Crashes:  wired.Crashes,
 			Proxies:  proxies,
 			Log:      slog.Default(),

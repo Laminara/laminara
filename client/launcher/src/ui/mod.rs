@@ -2446,6 +2446,8 @@ fn build_item(
         size: format::bytes(build.size_bytes).into(),
         tagline: build.tagline.as_str().into(),
         description: build.description.as_str().into(),
+        role: build.role.as_str().into(),
+        role_color: palette::parse(&build.role_color).unwrap_or_default(),
         has_banner: banner.is_some(),
         banner: banner.unwrap_or_default(),
         install: match build.install {

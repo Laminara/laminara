@@ -47,6 +47,8 @@ pub struct BuildDto {
     pub tagline: String,
     pub description: String,
     pub banner: Option<ObjectRef>,
+    pub role: String,
+    pub role_color: String,
 }
 
 pub enum SyncEvent {
@@ -614,6 +616,8 @@ pub async fn list_builds(state: &AppState) -> Result<Vec<BuildDto>, String> {
             tagline: profile.tagline.trim().to_string(),
             description: profile.description.trim().to_string(),
             banner: profile.banner,
+            role: profile.role,
+            role_color: profile.role_color,
         })
         .collect())
 }

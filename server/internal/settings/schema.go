@@ -13,6 +13,7 @@ import (
 	"github.com/laminara/laminara/server/internal/hwid"
 	"github.com/laminara/laminara/server/internal/news"
 	"github.com/laminara/laminara/server/internal/ratelimit"
+	"github.com/laminara/laminara/server/internal/roles"
 	"github.com/laminara/laminara/server/internal/selfupdate"
 	"github.com/laminara/laminara/server/internal/skin"
 	"github.com/laminara/laminara/server/internal/sqlschema"
@@ -333,6 +334,21 @@ var schema = []Section{
 					{Key: "timeout", Label: "Ждать ответа", Kind: KindDuration, Default: "5s"},
 					{Key: "cacheTTL", Label: "Держать в кэше", Kind: KindDuration, Default: "1m"},
 					{Key: "headers", Label: "Заголовки запроса", Kind: KindPairs, Hint: "Через запятую: Authorization=Bearer …"},
+				},
+			}},
+		},
+	},
+	{
+		Key:   "roles",
+		Title: "Роли игроков",
+		Hint:  "Лаунчер получает название и цвет роли игрока для каждой сборки.",
+		Fields: []Field{
+			{Key: "source.type", Label: "Откуда брать", Kind: KindChoice, Options: roles.SourceNames, Hint: "Оставьте пустым, чтобы отключить роли."},
+			{Key: "source.config", Label: "Настройки источника", VariantOf: "source.type", Variants: map[string][]Field{
+				"sql": {
+					{Key: "driver", Label: "СУБД", Kind: KindChoice, Options: sqlschema.Drivers},
+					{Key: "dsn", Label: "Строка подключения", Kind: KindSecret},
+					{Key: "query", Label: "Запрос роли", Kind: KindText, Hint: "Запрос принимает UUID, логин и имя сборки по порядку. Верните название и цвет одной роли."},
 				},
 			}},
 		},
