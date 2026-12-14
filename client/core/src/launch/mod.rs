@@ -1,3 +1,4 @@
+pub mod guard;
 pub mod lifecycle;
 pub mod profile;
 
@@ -82,6 +83,8 @@ pub(crate) fn game_command(input: &LaunchInputs) -> Result<tokio::process::Comma
     let java_bin = std::path::absolute(input.java_bin)?;
     let natives_dir = std::path::absolute(input.natives_dir)?;
     let authlib_jar = std::path::absolute(input.authlib_jar)?;
+    // Сторож обязателен: файл кладёт синк из манифеста; его отсутствие
+    // после синка означает, что сборка устарела.
     let argv = build_argv(&LaunchInputs {
         profile_dir: &profile_dir,
         game_dir: &game_dir,
@@ -138,7 +141,7 @@ pub fn build_argv(input: &LaunchInputs) -> Vec<String> {
         input.prefetch_b64
     ));
 
-    let classpath = input
+    let classpath_files: Vec<String> = input
         .extras
         .classpath_first
         .iter()
@@ -146,10 +149,22 @@ pub fn build_argv(input: &LaunchInputs) -> Vec<String> {
         .chain(input.extras.classpath.iter())
         .filter(|entry| !excluded(entry, &input.extras.classpath_exclude))
         .map(|entry| join(entry))
-        .collect::<Vec<_>>()
-        .join(sep);
+        .collect();
+    let classpath = classpath_files.join(sep);
     argv.push("-cp".into());
     argv.push(classpath);
+
+    // 4-й уровень защиты: сторож классов вшит в лаунчер, лаунчер раскладывает
+    // его в libraries/laminara/guard/ профиля и регистрирует в полученном
+    // манифесте (см. guard::manifest_entry). Живой контроль целостности
+    // следит за бинарем как за любым файлом библиотек.
+    if let Some(agent) = guard::deploy(input.profile_dir, &classpath_files) {
+        argv.push(format!(
+            "-agentpath:{}=port={},mode=enforce",
+            agent.path.to_string_lossy(),
+            agent.port
+        ));
+    }
 
     for arg in profile.jvm_args.iter().chain(input.extras.jvm_args.iter()) {
         argv.push(substitute(arg, &dirs, sep, &version));

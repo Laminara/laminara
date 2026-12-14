@@ -25,3 +25,6 @@ dist/
 
 *.md
 !README.md
+
+# Бинари сторожа, собранные client/guard-agent/build.sh
+/client/core/src/launch/guard-bin/

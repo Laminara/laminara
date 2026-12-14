@@ -195,6 +195,65 @@ func writeProfile(t *testing.T, dir, platformKey string) {
 	if err := os.WriteFile(filepath.Join(dir, "mods", "a.jar"), []byte("mod-bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	guardName := "laminara-guard.so"
+	if strings.Contains(platformKey, "windows") {
+		guardName = "laminara-guard.dll"
+	} else if strings.Contains(platformKey, "mac") {
+		guardName = "liblaminara_guard.dylib"
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "libraries", "laminara", "guard"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libraries", "laminara", "guard", guardName), []byte("guard"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPublishAutoPlacesGuardFromServerPack(t *testing.T) {
+	dir := t.TempDir()
+	build := filepath.Join(dir, "pack")
+	// профиль платформы без сторожа: publish должен взять бинарь из пакета сервера
+	if err := os.MkdirAll(filepath.Join(build, "platforms", "linux", "mods"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launch, err := json.Marshal(manifest.LaunchProfile{VersionID: "1.21.1", PlatformKey: "linux"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(build, "platforms", "linux", manifest.LaunchProfileName), launch, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	source := filepath.Join(dir, "server-pack")
+	if err := os.MkdirAll(filepath.Join(source, "linux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(source, "linux", "laminara-guard.so"), []byte("guard"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	config, err := json.Marshal(map[string]string{"root": t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend, err := storage.BuildBackend("fs", config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := buildsvc.NewService(storage.NewCAS(backend, corev1.HashAlgo_HASH_ALGO_BLAKE3), manifest.NewSigner(priv), dir)
+	service.SetGuardSource(source)
+
+	run(t, service, "publish", "pack")
+
+	got, err := os.ReadFile(filepath.Join(build, "platforms", "linux", "libraries", "laminara", "guard", "laminara-guard.so"))
+	if err != nil {
+		t.Fatalf("publish must auto-place the guard from the server pack: %v", err)
+	}
+	if !bytes.Equal(got, []byte("guard")) {
+		t.Fatal("auto-placed guard must be copied verbatim")
+	}
 }
 
 func run(t *testing.T, service *buildsvc.Service, name string, args ...string) {

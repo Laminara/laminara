@@ -6,6 +6,8 @@ import (
 	"github.com/laminara/laminara/server/internal/catalog"
 	"github.com/laminara/laminara/server/internal/progress"
 	"io"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -20,6 +22,13 @@ func (r cancelOnSigning) Report(event progress.Event) {
 func TestCancelledPublicationPreservesCurrent(t *testing.T) {
 	service, _ := syncFixture(t)
 	if err := service.prepare(t.Context(), []string{"pack", "1.21.1", "platform=linux"}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	guard := filepath.Join(service.profilesDir, "pack", "platforms", "linux", "libraries", "laminara", "guard")
+	if err := os.MkdirAll(guard, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(guard, "laminara-guard.so"), []byte("guard"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.publish(t.Context(), []string{"pack"}, io.Discard); err != nil {

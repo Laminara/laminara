@@ -34,6 +34,7 @@ type Service struct {
 	signer          *manifest.Signer
 	profilesDir     string
 	published       *catalog.Catalog
+	guardDir        string
 	access          func(build string) string
 	emit            func(topic string, data map[string]string)
 }
@@ -577,6 +578,75 @@ type readyManifest struct {
 	size      uint64
 }
 
+// guardFileFor — имя бинаря сторожа для платформы.
+func guardFileFor(variant corev1.Platform) string {
+	key, _ := platform.Key(variant)
+	switch {
+	case strings.Contains(key, "windows"):
+		return "laminara-guard.dll"
+	case strings.Contains(key, "mac"):
+		return "liblaminara_guard.dylib"
+	}
+	return "laminara-guard.so"
+}
+
+// ensureGuards — сторож классов обязателен на каждой платформе: если
+// бинаря нет в platforms/<ключ>/libraries/laminara/guard/, он копируется
+// из пакета сервера (guard/<ключ>/ рядом с laminara-server) и на месте
+// хешируется при сборке манифеста. Ни там, ни там — публикация невозможна.
+// Пакет сервера — источник истины: новый бинарь в guard/<ключ>/ раскатится
+// игрокам следующим publish.
+func (s *Service) ensureGuards(name string, layout buildLayout, out io.Writer) error {
+	if layout.flat {
+		// плоская сборка без платформенных папок: неизвестно, чей у неё
+		// игрок — сторож не положишь. Такие сборки живут без 4-го уровня.
+		return nil
+	}
+	source := s.guardDir
+	if source == "" {
+		source = defaultGuardDir()
+	}
+	var missing []string
+	for _, variant := range layout.platforms {
+		place := layout.place(variant)
+		file := guardFileFor(variant)
+		dst := filepath.Join(place.platform, "libraries", "laminara", "guard", file)
+		if _, err := os.Stat(dst); err == nil {
+			continue /* уже на месте */
+		}
+		key, _ := platform.Key(variant)
+		src := filepath.Join(source, key, file)
+		data, readErr := os.ReadFile(src)
+		if readErr != nil {
+			missing = append(missing, key+" — ждём "+dst+" или "+src)
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, data, 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "сторож для %s взят из пакета сервера и уложен в сборку\n", key)
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("нет сторожа классов для %s — соберите его (client/guard-agent/build.sh) и положите бинари в каталог guard/ рядом с laminara-server; публикация без 4-го уровня защиты невозможна", strings.Join(missing, ", "))
+}
+
+func defaultGuardDir() string {
+	exe, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(exe), "guard")
+}
+
+// SetGuardSource — переопределить каталог пакета сервера с бинарями
+// сторожа (по умолчанию: guard/ рядом с laminara-server).
+func (s *Service) SetGuardSource(dir string) { s.guardDir = dir }
+
 func (s *Service) publish(ctx context.Context, args []string, out io.Writer) error {
 	if len(args) < 1 {
 		return fmt.Errorf("напишите имя сборки: publish <имя>")
@@ -596,6 +666,9 @@ func (s *Service) publish(ctx context.Context, args []string, out io.Writer) err
 		return fmt.Errorf("собранной сборки «%s» нет — сначала install", name)
 	}
 	if err := refuseStalePlatforms(name, layout); err != nil {
+		return err
+	}
+	if err := s.ensureGuards(name, layout, out); err != nil {
 		return err
 	}
 
