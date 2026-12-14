@@ -575,10 +575,17 @@ impl Core {
         &self,
         profile: &str,
     ) -> Result<Option<crate::sync::IntegrityWatch>, CoreError> {
-        let manifest = match self.cached_manifest(profile) {
-            Some(manifest) => manifest,
-            None => self.verified_manifest(profile).await?,
+        let mut manifest = match self.cached_manifest(profile) {
+            Some(manifest) => (*manifest).clone(),
+            None => (*self.verified_manifest(profile).await?).clone(),
         };
+        // Сторож классов вшит в лаунчер и разложен в libraries/laminara/guard/:
+        // регистрируем его в полученном манифесте, чтобы живой контроль
+        // следил за бинарем как за файлом библиотек (хеш — от вшитых байтов).
+        manifest
+            .manifest
+            .files
+            .push(crate::launch::guard::manifest_entry());
         crate::sync::IntegrityWatch::start(&manifest.manifest, &self.profile_dir(profile))
     }
 

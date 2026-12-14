@@ -28,3 +28,5 @@ dist/
 
 # Бинари сторожа, собранные client/guard-agent/build.sh
 /client/core/src/launch/guard-bin/
+
+/client/launcher/client-config.json

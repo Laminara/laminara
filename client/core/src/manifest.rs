@@ -6,6 +6,7 @@ use prost::Message;
 use crate::error::CoreError;
 use crate::proto::core::v1::{FilePolicy, HashAlgo, Manifest};
 
+#[derive(Clone)]
 pub struct VerifiedManifest {
     pub manifest: Manifest,
     pub canonical: Vec<u8>,
