@@ -8,6 +8,7 @@ name = "laminara_core"
 path = "src/lib.rs"
 
 [dependencies]
+laminara-guard = { path = "../guard-agent" }
 prost = "0.13"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "process", "sync", "io-util", "time", "net"] }
 tokio-util = "0.7"
@@ -48,5 +49,6 @@ windows-sys = { version = "0.60", features = ["Win32_System_JobObjects", "Win32_
 libc = "0.2"
 
 [build-dependencies]
+winresource = "0.1"
 prost-build = "0.13"
 protox = "0.7"

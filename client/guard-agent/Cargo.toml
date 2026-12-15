@@ -1,0 +1,12 @@
+[package]
+name = "laminara-guard"
+version = "1.0.0"
+edition = "2021"
+build = "build.rs"
+description = "Laminara Guard — JVMTI-сторож классов (вшивается в лаунчер)"
+
+[lib]
+crate-type = ["cdylib"]
+
+[build-dependencies]
+cc = "1"

@@ -2936,6 +2936,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "laminara-guard"
+version = "1.0.0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "laminara-launcher-core"
 version = "0.1.0"
 dependencies = [
@@ -2950,6 +2957,7 @@ dependencies = [
  "futures",
  "hex",
  "keyring",
+ "laminara-guard",
  "libc",
  "notify",
  "png",
@@ -2974,6 +2982,7 @@ dependencies = [
  "url",
  "winapi-util",
  "windows-sys 0.60.2",
+ "winresource",
  "zip",
 ]
 
