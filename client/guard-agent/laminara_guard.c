@@ -1,35 +1,33 @@
 /*
- * Laminara Guard — JVMTI-сторож 4-го уровня защиты.
+ * Laminara Guard — JVMTI-сторож классов (4-й уровень защиты).
+ * Компилируется самим cargo (core/build.rs) в cdylib и вшивается в exe
+ * лаунчера. Никаких зависимостей: заголовки JNI/JVMTI вендорены в include/.
  *
  * Контроль источника каждого класса, загружаемого игровым JVM.
- * Политика доверия — по источнику и происхождению загрузчика, БЕЗ
- * списка конкретных модлоадеров: работает с любым лоадером, включая
- * те, что появятся позже.
+ * Политика доверия — по источнику и происхождению загрузчика, БЕЗ списка
+ * конкретных модлоадеров: работает с любым лоадером, включая будущие.
  *
  *   1. Класс с ProtectionDomain, чей CodeSource указывает на файл из
  *      списка, переданного лаунчером (файлы подписанного манифеста,
  *      проверенные при установке и liveVerify) — доверен. Экземпляр
- *      загрузчика помечается JVMTI-тегом как доверенный.
+ *      загрузчика помечается тегом JVMTI как доверенный.
  *   2. Сгенерированный класс (ProtectionDomain == NULL) от загрузчика
  *      с доверенным тегом (TransformingClassLoader, Knot, синтетика
- *      миксинов и пр.) — доверен.
- *   3. Класс из byte[] немаркированного загрузчика или из файла вне
- *      манифеста — инцидент: репорт лаунчеру. Кик решает сервер.
+ *      миксинов и т.д.) — доверен.
+ *   3. Класс из byte[] немаркированного загрузчика, или из файла вне
+ *      манифеста — инцидент: репорт лаунчеру; в enforce — остановка игры.
+ *      Решение о бане — сервер, по репорту.
  *
  * Bootstrap-классы (loader == NULL) доверены: JDK-имидж доставляется
  * и контролируется самим лаунчером.
  *
- * Режим observe (v1) — только репорты; кик решает сервер по репортам.
- *
- * Транспорт: TCP 127.0.0.1:<порт>, порт приходит в опциях агента.
- *   launcher -> agent: "MODE <режим>", "F <файл>" (повтор), "GO"
- *   agent -> launcher: "HELLO <версия>",
- *                      "EV suspect <loader> <class> <reason>"
- *
- * До handshake ("GO") классы с ProtectionDomain считаются доверенными:
- * окно старта JVM, файлы уже проверены манифестом при установке и
- * liveVerify во время игры; инцидент до handshake невозможен через
- * командную строку, которую собирает лаунчер.
+ * Транспорт: TCP 127.0.0.1:<порт> (порт передаёт лаунчер в опциях),
+ * строки:
+ *   launcher -> agent:  "MODE <режим>", "F <файл>" (повтор), "GO" —
+ *                       список доверенных файлов передан.
+ *   agent -> launcher:  "HELLO <версия>",
+ *                       "EV suspect <loader> <class> <reason>",
+ *                       "EV trusted <loader> <class> -"
  */
 
 #include <jvmti.h>
@@ -51,6 +49,14 @@
 #include <pthread.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
+
+/* Экспорт Agent_OnLoad/Agent_OnUnload из DLL/so при линковке
+ * (MSVC требует явного dllexport). */
+#if defined(_WIN32)
+#define GUARD_EXPORT __declspec(dllexport)
+#else
+#define GUARD_EXPORT __attribute__((visibility("default")))
 #endif
 
 #define TAG_TRUSTED ((jlong) 0x4C414D47) /* 'LAMG' */
@@ -260,39 +266,9 @@ static void guard_connect(void) {
     /* лаунчер не ответил: работаем молча, игру не мешаем */
 }
 
-/* Инцидент → репорт в журнал лаунчера; в режиме enforce — сообщение игроку
- * в stderr игры (консоль лаунчера его прокачает, как у liveVerify) и
- * мгновенная остановка процесса (без atexit — иначе JVM дохнет медленно,
- * хук продолжит стрелять, и лаунчер захлебнётся репортами). Решение о бане
- * — сервер, по репорту. */
-static void guard_stop(JNIEnv *jni, const char *name, const char *reason) {
-    if (GUARD_HALTED) return;
-    GUARD_HALTED = 1;
-
-    char line[768];
-    snprintf(line, sizeof(line), "EV suspect unknown-loader %s %s",
-             name != NULL ? name : "?", reason);
-    guard_lock();
-    guard_send_line_locked(line);
-    guard_unlock();
-
-    if (strcmp(GUARD_MODE, "enforce") != 0) {
-        return; /* observe: только репорт */
-    }
-    if (jni != NULL) {
-        fprintf(stderr,
-                "ЗАЩИТА ИГРЫ: класс %s (%s) — игра остановлена\n",
-                name != NULL ? name : "?", reason);
-        fflush(stderr);
-    }
-#ifdef _WIN32
-    TerminateProcess(GetCurrentProcess(), 1);
-#else
-    _exit(1);
-#endif
-}
-
 /* --- хук загрузки классов --- */
+static void guard_stop(JNIEnv *jni, const char *name, const char *reason);
+
 static void JNICALL
 guard_class_hook(jvmtiEnv *jvmti, JNIEnv *jni, jclass class_being_redefined,
                  jobject loader, const char *name, jobject protection_domain,

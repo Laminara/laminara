@@ -1,12 +1,12 @@
 //! Сторож классов (JVMTI-агент, см. client/guard-agent/README.md) —
 //! 4-й уровень защиты.
 //!
-//! Бинарь агента вшит в лаунчер (guard-bin/, per-platform) и распаковывается
-//! лаунчером в `libraries/laminara/guard/` профиля — рядом с библиотеками.
-//! Лаунчер регистрирует агента **в полученном манифесте** (запись с хешем
-//! вшитых байтов), поэтому живой контроль целостности следит за бинарем
-//! как за любым файлом библиотек: изменение или удаление останавливает
-//! игру. Сервер о стороже не знает — он едет внутри лаунчера.
+//! Бинарь агента компилируется при сборке лаунчера (workspace-крат
+//! laminara-guard, cdylib) и вшивается в exe (build.rs → OUT_DIR).
+//! Лаунчер распаковывает его в `libraries/laminara/guard/` профиля —
+//! рядом с библиотеками — и регистрирует **в полученном манифесте**
+//! (запись с хешем от вшитых байтов): живой контроль целостности следит
+//! за бинарем как за файлом библиотек, сервер о стороже не знает.
 //!
 //! Лаунчер открывает ephemeral-порт на 127.0.0.1, передаёт агенту список
 //! файлов classpath (манифест) и собирает репорты об инцидентах. Решение
@@ -17,17 +17,13 @@ use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::error::CoreError;
 use crate::proto::core::v1::{FilePolicy, Hash, HashAlgo, ManifestFile, ObjectRef};
 
-#[cfg(windows)]
-const GUARD_BINARY: &[u8] = include_bytes!("guard-bin/laminara-guard.dll");
-#[cfg(target_os = "macos")]
-const GUARD_BINARY: &[u8] = include_bytes!("guard-bin/liblaminara_guard.dylib");
-#[cfg(not(any(windows, target_os = "macos")))]
-const GUARD_BINARY: &[u8] = include_bytes!("guard-bin/laminara-guard.so");
+/// Вшитый бинарь сторожа под текущую платформу.
+const GUARD_BINARY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/guard.bin"));
 
-/// Путь агента внутри профиля — в структуре библиотек, рядом с jar'ами.
-const GUARD_DIR: &str = "libraries/laminara/guard";
+/// Имя распакованного бинаря в профиле (платформенно-зависимое).
 const GUARD_NAME: &str = if cfg!(windows) {
     "laminara-guard.dll"
 } else if cfg!(target_os = "macos") {
@@ -35,6 +31,9 @@ const GUARD_NAME: &str = if cfg!(windows) {
 } else {
     "laminara-guard.so"
 };
+
+/// Путь агента внутри профиля — в структуре библиотек, рядом с jar'ами.
+const GUARD_DIR: &str = "libraries/laminara/guard";
 
 /// Разложенный сторож: путь для `-agentpath` и порт слушателя репортов.
 pub(crate) struct GuardAgent {
