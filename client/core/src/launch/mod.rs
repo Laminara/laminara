@@ -20,6 +20,8 @@ pub struct LaunchInputs<'a> {
     pub natives_dir: &'a Path,
     pub yggdrasil_root: &'a str,
     pub authlib_jar: &'a Path,
+    /// Разложенный сторож (агент вшит в лаунчер, распакован в профиль).
+    pub guard_agent: Option<&'a guard::GuardAgent>,
     pub prefetch_b64: &'a str,
     pub session: &'a GameSession,
     pub jvm_tuning: &'a [String],
@@ -154,11 +156,11 @@ pub fn build_argv(input: &LaunchInputs) -> Vec<String> {
     argv.push("-cp".into());
     argv.push(classpath);
 
-    // 4-й уровень защиты: сторож классов вшит в лаунчер, лаунчер раскладывает
-    // его в libraries/laminara/guard/ профиля и регистрирует в полученном
+    // 4-й уровень защиты: сторож классов вшит в лаунчер, раскладывается
+    // в libraries/laminara/guard/ профиля и регистрируется в полученном
     // манифесте (см. guard::manifest_entry). Живой контроль целостности
     // следит за бинарем как за любым файлом библиотек.
-    if let Some(agent) = guard::deploy(input.profile_dir, &classpath_files) {
+    if let Some(agent) = input.guard_agent {
         argv.push(format!(
             "-agentpath:{}=port={},mode=enforce",
             agent.path.to_string_lossy(),

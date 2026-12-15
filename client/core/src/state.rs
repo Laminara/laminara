@@ -10,6 +10,7 @@ use crate::config::{ClientConfig, EndpointConfig};
 use crate::endpoint::{EndpointPool, EndpointStatus};
 use crate::error::CoreError;
 use crate::launch::profile::LaunchProfile;
+use crate::launch::guard;
 use crate::launch::{extract_natives, game_command, LaunchInputs};
 use crate::manifest::{verify_and_decode, VerifiedManifest};
 use crate::paths::LaminaraPaths;
@@ -680,6 +681,16 @@ impl Core {
 
         let authlib_jar = authlib_from(&profile_dir, authlib_jar)?;
 
+        // Сторож классов: список доверенных файлов — весь манифест
+        // (mods/, libraries/, версии — всё, что подписано сервером).
+        let trusted_files: Vec<String> = manifest
+            .manifest
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        let guard = guard::deploy(&profile_dir, &trusted_files);
+
         let mut command = game_command(&LaunchInputs {
             profile: &launch_profile,
             profile_dir: &profile_dir,
@@ -688,6 +699,7 @@ impl Core {
             natives_dir: &natives_dir,
             yggdrasil_root: &yggdrasil_root,
             authlib_jar: &authlib_jar,
+            guard_agent: guard.as_ref(),
             prefetch_b64: &prefetch,
             session,
             jvm_tuning: &jvm,
