@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "launcher", "guard-agent"]
+members = ["core", "launcher"]
 
 [profile.release]
 lto = "thin"

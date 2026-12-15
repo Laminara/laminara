@@ -69,33 +69,63 @@ fn windows_resources() {
 /// Порядок гарантирован зависимостью core -> laminara-guard: cdylib
 /// собирается до компиляции ядра.
 fn deploy_guard() {
-    let profile = std::env::var("PROFILE").unwrap_or_else(|_| "debug".into());
-    let target_dir = std::env::var("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
-            manifest.ancestors().nth(1).expect("client dir").to_path_buf()
-        })
-        .join(&profile);
+    use std::process::Command;
 
-    let dll_name = if cfg!(windows) {
-        "laminara_guard.dll"
-    } else if cfg!(target_os = "macos") {
-        "liblaminara_guard.dylib"
-    } else {
-        "liblaminara_guard.so"
-    };
-    let built = target_dir.join(dll_name);
-
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
-    let dest = out.join("guard.bin");
-    // cargo check не линкует cdylib — бинаря может не быть: кладём заглушку,
-    // чтобы проверка типов проходила; в release-сборке бинарь настоящий.
-    let data = std::fs::read(&built)
-        .unwrap_or_else(|_| b"laminara-guard-stub (cargo check build)".to_vec());
-    std::fs::write(&dest, &data).expect("write guard.bin");
+    let src_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../guard-agent");
 
-    println!("cargo:rustc-env=GUARD_DLL={}", dest.display());
-    println!("cargo:rustc-env=GUARD_DLL_NAME={dll_name}");
+    // 1. компиляция C в статическую библиотеку (cc находит компилятор
+    //    платформы: MSVC/gcc/clang — они и так нужны для Rust-сборки).
+    let mut build = cc::Build::new();
+    build
+        .file(src_dir.join("laminara_guard.c"))
+        .include(src_dir.join("include"))
+        .warnings(false)
+        .opt_level(2);
+    build.compile("laminara_guard");
+    let staticlib = out.join(if target_os == "windows" {
+        "laminara_guard.lib"
+    } else {
+        "liblaminara_guard.a"
+    });
+
+    // 2. rustc линкует cdylib: экспортирует Agent_OnLoad/Agent_OnUnload,
+    //    внутри которых C-логика. Имя бинаря — по платформе.
+    let dll = match target_os.as_str() {
+        "windows" => out.join("laminara-guard.dll"),
+        "macos" => out.join("liblaminara-guard.dylib"),
+        _ => out.join("laminara-guard.so"),
+    };
+    let shim = out.join("guard_shim.rs");
+    std::fs::write(
+        &shim,
+        "// Автогенерация: экспорт точек входа сторожа\npub fn __keep() {}\n",
+    )
+    .expect("write guard shim");
+
+    let mut rustc_args: Vec<String> = vec![
+        "--crate-type=cdylib".into(),
+        "--crate-name=laminara_guard_dll".into(),
+        "--edition=2021".into(),
+        shim.display().to_string(),
+        format!("-Clink-arg={}", staticlib.display()),
+        "-o".into(),
+        dll.display().to_string(),
+    ];
+    if target_os == "windows" {
+        rustc_args.push("-Clink-arg=ws2_32.lib".into());
+    }
+    let status = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
+        .args(&rustc_args)
+        .status()
+        .expect("rustc для сторожа");
+    if !status.success() {
+        panic!("сторож: линковка cdylib не удалась");
+    }
+    // 3. копия dll в OUT_DIR/guard.bin: её вшивает launch/guard.rs
+    let data = std::fs::read(&dll).expect("read guard dll");
+    std::fs::write(out.join("guard.bin"), &data).expect("write guard.bin");
     println!("cargo:rerun-if-changed=../guard-agent/laminara_guard.c");
 }
