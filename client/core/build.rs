@@ -64,20 +64,19 @@ fn windows_resources() {
     res.compile().expect("windows resources");
 }
 
-/// Сторож классов: кладём собранную cdylib (laminara-guard) в OUT_DIR,
-/// откуда её вшивает launch/guard.rs (include_bytes по GUARD_DLL).
-/// Порядок гарантирован зависимостью core -> laminara-guard: cdylib
-/// собирается до компиляции ядра.
+/// Сторож классов: компилируем C-агент в статическую библиотеку (cc находит
+/// компилятор платформы: MSVC/gcc/clang — они и так нужны для Rust-сборки),
+/// затем rustc линкует cdylib, экспортирующую Agent_OnLoad/Agent_OnUnload.
+/// Готовый бинарь кладём в OUT_DIR, откуда его вшивает launch/guard.rs.
 fn deploy_guard() {
     use std::process::Command;
 
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let target_env = std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     let src_dir = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("../guard-agent");
 
-    // 1. компиляция C в статическую библиотеку (cc находит компилятор
-    //    платформы: MSVC/gcc/clang — они и так нужны для Rust-сборки).
     let mut build = cc::Build::new();
     build
         .file(src_dir.join("laminara_guard.c"))
@@ -85,14 +84,12 @@ fn deploy_guard() {
         .warnings(false)
         .opt_level(2);
     build.compile("laminara_guard");
-    let staticlib = out.join(if target_os == "windows" {
+    let staticlib = out.join(if target_env == "msvc" {
         "laminara_guard.lib"
     } else {
         "liblaminara_guard.a"
     });
 
-    // 2. rustc линкует cdylib: экспортирует Agent_OnLoad/Agent_OnUnload,
-    //    внутри которых C-логика. Имя бинаря — по платформе.
     let dll = match target_os.as_str() {
         "windows" => out.join("laminara-guard.dll"),
         "macos" => out.join("liblaminara-guard.dylib"),
@@ -115,15 +112,23 @@ fn deploy_guard() {
         dll.display().to_string(),
     ];
     if target_os == "windows" {
-        rustc_args.push("-Clink-arg=ws2_32.lib".into());
+        if target_env == "msvc" {
+            rustc_args.push("-Clink-arg=ws2_32.lib".into());
+        } else {
+            rustc_args.push("-Clink-arg=-lws2_32".into());
+        }
     }
-    let status = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
+    let output = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
         .args(&rustc_args)
-        .status()
+        .output()
         .expect("rustc для сторожа");
-    if !status.success() {
-        panic!("сторож: линковка cdylib не удалась");
+    if !output.status.success() {
+        panic!(
+            "сторож: линковка cdylib не удалась: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
+
     // 3. копия dll в OUT_DIR/guard.bin: её вшивает launch/guard.rs
     let data = std::fs::read(&dll).expect("read guard dll");
     std::fs::write(out.join("guard.bin"), &data).expect("write guard.bin");
