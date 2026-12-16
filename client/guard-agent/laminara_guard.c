@@ -34,9 +34,11 @@
 #include <jni.h>
 
 #include <ctype.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #ifdef _WIN32
 /* winsock2.h ДО windows.h: иначе mingw ругается на переопределения */
@@ -51,15 +53,27 @@
 #include <unistd.h>
 #endif
 
-/* Экспорт Agent_OnLoad/Agent_OnUnload из DLL/so при линковке
- * (MSVC требует явного dllexport). */
-#if defined(_WIN32)
-#define GUARD_EXPORT __declspec(dllexport)
-#else
-#define GUARD_EXPORT __attribute__((visibility("default")))
-#endif
+/* Экспорт Agent_OnLoad/Agent_OnUnload делает Rust-shim, который генерирует
+ * build.rs ядра лаунчера и линкует эту статическую библиотеку в cdylib. */
 
 #define TAG_TRUSTED ((jlong) 0x4C414D47) /* 'LAMG' */
+
+/* --- журнал агента: %TEMP%/laminara-guard.log (нативный stderr игры в
+ * launcher.log не попадает, а разбираться надо по файлу) --- */
+static FILE *GUARD_LOG = NULL;
+static void glog(const char *fmt, ...) {
+    if (GUARD_LOG == NULL) return;
+    time_t now = time(NULL);
+    struct tm *lt = localtime(&now);
+    fprintf(GUARD_LOG, "[%02d:%02d:%02d] ",
+            lt->tm_hour, lt->tm_min, lt->tm_sec);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(GUARD_LOG, fmt, ap);
+    va_end(ap);
+    fputc('\n', GUARD_LOG);
+    fflush(GUARD_LOG);
+}
 
 static jvmtiEnv *GUARD_JVMTI = NULL;
 static JavaVM *GUARD_VM = NULL;
@@ -157,21 +171,171 @@ static int guard_trusted_contains(const char *path) {
     return found;
 }
 
-/* --- сокет: отправка строки --- */
+/* Нормализация CodeSource-локации и сверка с F-списком (определена ниже). */
+static int guard_location_trusted(const char *loc);
+
+/* --- провенанс классов из памяти: самоопределяющаяся политика.
+ * Класс, определённый в памяти (без CodeSource), доверяется, если
+ * ВЕСЬ стек определяющего потока происходит из JDK или файлов
+ * манифеста: движки (Nashorn, ASM-генераторы библиотек) проходят
+ * автоматически — никаких списков имён. Код из недоверенного
+ * источника (его классы не прошли файловую проверку) — инцидент. --- */
+typedef enum {
+    STACK_TRUSTED = 0,   /* все кадры из доверенных источников */
+    STACK_NATIVE = 1,    /* определяющий поток без Java-кадров (нативщина) */
+    STACK_UNTRUSTED = 2  /* в стеке код из недоверенного источника */
+} stack_verdict_t;
+
+/* CodeSource класса доверенный? (манифест или jrt:) */
+static int guard_class_location_trusted(JNIEnv *jni, jclass cls) {
+    if ((*jni)->PushLocalFrame(jni, 16) != 0) return 0;
+    int ok = 0;
+    jmethodID getPD = (*jni)->GetMethodID(jni, cls, "getProtectionDomain",
+                                          "()Ljava/security/ProtectionDomain;");
+    if (getPD != NULL) {
+        jobject pd = (*jni)->CallObjectMethod(jni, cls, getPD);
+        if (pd != NULL && !(*jni)->ExceptionCheck(jni)) {
+            jclass pdClass = (*jni)->GetObjectClass(jni, pd);
+            jmethodID getCS = (*jni)->GetMethodID(jni, pdClass, "getCodeSource",
+                                                  "()Ljava/security/CodeSource;");
+            if (getCS != NULL) {
+                jobject cs = (*jni)->CallObjectMethod(jni, pd, getCS);
+                if (cs != NULL && !(*jni)->ExceptionCheck(jni)) {
+                    jclass csClass = (*jni)->GetObjectClass(jni, cs);
+                    jmethodID getLoc = (*jni)->GetMethodID(jni, csClass, "getLocation",
+                                                           "()Ljava/net/URL;");
+                    if (getLoc != NULL) {
+                        jobject url = (*jni)->CallObjectMethod(jni, cs, getLoc);
+                        if (url != NULL && !(*jni)->ExceptionCheck(jni)) {
+                            jclass urlClass = (*jni)->GetObjectClass(jni, url);
+                            jmethodID midStr = (*jni)->GetMethodID(jni, urlClass, "toString",
+                                                                   "()Ljava/lang/String;");
+                            if (midStr != NULL) {
+                                jstring js = (jstring) (*jni)->CallObjectMethod(jni, url, midStr);
+                                if (js != NULL && !(*jni)->ExceptionCheck(jni)) {
+                                    const char *loc = (*jni)->GetStringUTFChars(jni, js, NULL);
+                                    if (loc != NULL) {
+                                        ok = guard_location_trusted(loc);
+                                        (*jni)->ReleaseStringUTFChars(jni, js, loc);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ((*jni)->ExceptionCheck(jni)) (*jni)->ExceptionClear(jni);
+    (*jni)->PopLocalFrame(jni, NULL);
+    return ok;
+}
+
+static stack_verdict_t guard_stack_provenance(JNIEnv *jni, jvmtiEnv *jvmti,
+                                              char *offender, size_t offender_len) {
+    jvmtiFrameInfo frames[24];
+    jint count = 0;
+    if ((*jvmti)->GetStackTrace(jvmti, NULL, 0, 24, frames, &count) != JVMTI_ERROR_NONE)
+        return STACK_NATIVE;                 /* стек недоступен — не рискуем */
+    if (count == 0) return STACK_NATIVE;     /* нативное определение */
+    if ((*jni)->EnsureLocalCapacity(jni, count * 2 + 8) != JNI_OK)
+        return STACK_NATIVE;
+    for (int i = 0; i < count; i++) {
+        jclass cls = NULL;
+        if ((*jvmti)->GetMethodDeclaringClass(jvmti, frames[i].method, &cls) != JVMTI_ERROR_NONE
+            || cls == NULL) continue;        /* кадр не резолвится — пропускаем */
+        jobject ldr = NULL;
+        int have_ldr = (*jvmti)->GetClassLoader(jvmti, cls, &ldr) == JVMTI_ERROR_NONE;
+        if (!have_ldr || ldr == NULL) {      /* JDK-внутренности в стеке */
+            if (have_ldr && ldr != NULL) (*jni)->DeleteLocalRef(jni, ldr);
+            (*jni)->DeleteLocalRef(jni, cls);
+            continue;
+        }
+        jlong tag = 0;
+        int trusted = ((*GUARD_JVMTI)->GetTag(GUARD_JVMTI, ldr, &tag) == JVMTI_ERROR_NONE
+                       && tag == TAG_TRUSTED);
+        if (!trusted) trusted = guard_class_location_trusted(jni, cls);
+        (*jni)->DeleteLocalRef(jni, ldr);
+        if (trusted) {
+            (*jni)->DeleteLocalRef(jni, cls);
+            continue;
+        }
+        /* недоверенный кадр: имя класса кадра — в журнал */
+        if (offender != NULL && offender_len > 0) {
+            char *sig = NULL;
+            if ((*jvmti)->GetClassSignature(jvmti, cls, &sig, NULL) == JVMTI_ERROR_NONE
+                && sig != NULL) {
+                strncpy(offender, sig, offender_len - 1);
+                offender[offender_len - 1] = '\0';
+                (*jvmti)->Deallocate(jvmti, (unsigned char *) sig);
+            }
+        }
+        (*jni)->DeleteLocalRef(jni, cls);
+        return STACK_UNTRUSTED;
+    }
+    return STACK_TRUSTED;
+}
+
+/* Нормализация CodeSource-локации и сверка с F-списком. jrt: (образ
+ * исполнения JDK) доверен всегда. Возвращает 1 — доверенная. */
+static int guard_location_trusted(const char *loc) {
+    const char *src = loc;
+    if (strncmp(src, "union:", 6) == 0) src += 6;
+    else if (strncmp(src, "bundle:", 7) == 0) src += 7;
+    else if (strncmp(src, "file:", 5) == 0) src += 5;
+    char decoded[4096];
+    size_t dl = 0;
+    for (const char *q = src; *q != '\0' && dl + 1 < sizeof(decoded); q++) {
+        if (*q == '#') break;                  /* union: ...jar#N!/ */
+        if (*q == '%' && isxdigit((unsigned char) q[1])
+                      && isxdigit((unsigned char) q[2])) {
+            char hex[3] = { q[1], q[2], '\0' };
+            decoded[dl++] = (char) strtol(hex, NULL, 16);
+            q += 2;
+        } else {
+            decoded[dl++] = *q;
+        }
+    }
+    decoded[dl] = '\0';
+    char *hash = strchr(decoded, '#');
+    if (hash != NULL) { dl = (size_t) (hash - decoded); decoded[dl] = '\0'; }
+    char *bang = strstr(decoded, "!/");        /* вложенный jar */
+    if (bang != NULL) { dl = (size_t) (bang - decoded); decoded[dl] = '\0'; }
+    while (dl > 0 && decoded[dl - 1] == '/') decoded[--dl] = '\0';
+    const char *p = decoded;
+    while (*p == '/') p++;
+    char norm[4096];
+    size_t n = strlen(p);
+    for (size_t i = 0; i < n; i++) {
+        char c = p[i];
+        norm[i] = (c == '/' || c == '\\') ? '/' : (char) tolower((unsigned char) c);
+    }
+    norm[n] = '\0';
+    if (strncmp(norm, "jrt:", 4) == 0) return 1;
+    for (int i = 0; i < TRUSTED_COUNT; i++) {
+        size_t tl = strlen(TRUSTED_FILES[i]);
+        if (n >= tl && strcmp(norm + (n - tl), TRUSTED_FILES[i]) == 0) return 1;
+    }
+    return 0;
+}
+
+/* --- сокет: отправка строки (с завершающим \n, без рекурсии) --- */
 static void guard_send_line_locked(const char *line) {
-    size_t len = strlen(line);
-    size_t sent = 0;
     if (!guard_sock_ok()) return;
-    while (sent < len) {
+    char buf[4096];
+    int total = snprintf(buf, sizeof(buf), "%s\n", line);
+    if (total <= 0) return;
+    if ((size_t) total >= sizeof(buf)) total = (int) sizeof(buf) - 1;
+    size_t sent = 0;
+    while (sent < (size_t) total) {
 #ifdef _WIN32
-        int n = send(GUARD_SOCK, line + sent, (int) (len - sent), 0);
+        int n = send(GUARD_SOCK, buf + sent, (int) ((size_t) total - sent), 0);
 #else
-        ssize_t n = write(GUARD_SOCK, line + sent, len - sent);
+        ssize_t n = write(GUARD_SOCK, buf + sent, (size_t) total - sent);
 #endif
         if (n <= 0) return;
         sent += (size_t) n;
     }
-    guard_send_line_locked("\n");
 }
 
 /* --- читатель команд лаунчера (отдельный поток) --- */
@@ -232,6 +396,7 @@ static void guard_connect(void) {
     int attempts;
     for (attempts = 0; attempts < 30; attempts++) {
         struct sockaddr_in addr;
+        glog("connect: попытка %d", attempts + 1);
 #ifdef _WIN32
         SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
         if (s != INVALID_SOCKET) {
@@ -245,9 +410,11 @@ static void guard_connect(void) {
             addr.sin_addr.s_addr = htonl(0x7F000001); /* 127.0.0.1 */
             if (connect(s, (struct sockaddr *) &addr, sizeof(addr)) == 0) {
                 GUARD_SOCK = s;
+                glog("connect: соединение установлено");
                 char hello[64];
                 snprintf(hello, sizeof(hello), "HELLO 1.0 mode=%s", GUARD_MODE);
                 guard_send_line_locked(hello);
+                glog("connect: HELLO отправлен");
                 guard_spawn_reader();
                 return;
             }
@@ -267,7 +434,43 @@ static void guard_connect(void) {
 }
 
 /* --- хук загрузки классов --- */
-static void guard_stop(JNIEnv *jni, const char *name, const char *reason);
+
+/* Инцидент → репорт в журнал лаунчера; в режиме enforce — сообщение игроку
+ * в stderr игры (консоль лаунчера его прокачает, как у liveVerify) и
+ * мгновенная остановка процесса (без atexit — иначе JVM дохнет медленно,
+ * хук продолжит стрелять, и лаунчер захлебнётся репортами). Решение о бане
+ * — сервер, по репорту. */
+static void guard_stop(JNIEnv *jni, const char *name, const char *reason) {
+    if (GUARD_HALTED) return;
+    GUARD_HALTED = 1;
+
+    fprintf(stderr, "laminara-guard: инцидент: класс %s (%s)\n",
+            name != NULL ? name : "?", reason);
+    fflush(stderr);
+    glog("ИНЦИДЕНТ: класс %s (%s)", name != NULL ? name : "?", reason);
+
+    char line[768];
+    snprintf(line, sizeof(line), "EV suspect unknown-loader %s %s",
+             name != NULL ? name : "?", reason);
+    guard_lock();
+    guard_send_line_locked(line);
+    guard_unlock();
+
+    if (strcmp(GUARD_MODE, "enforce") != 0) {
+        return; /* observe: только репорт */
+    }
+    if (jni != NULL) {
+        fprintf(stderr,
+                "ЗАЩИТА ИГРЫ: класс %s (%s) — игра остановлена\n",
+                name != NULL ? name : "?", reason);
+        fflush(stderr);
+    }
+#ifdef _WIN32
+    TerminateProcess(GetCurrentProcess(), 1);
+#else
+    _exit(1);
+#endif
+}
 
 static void JNICALL
 guard_class_hook(jvmtiEnv *jvmti, JNIEnv *jni, jclass class_being_redefined,
@@ -279,10 +482,30 @@ guard_class_hook(jvmtiEnv *jvmti, JNIEnv *jni, jclass class_being_redefined,
     (void) class_being_redefined;
     (void) class_data_len;
     (void) class_data;
-    if (new_class_data_len != NULL) *new_class_data_len = 0;
-    if (new_class_data != NULL) *new_class_data = NULL;
+    /* new_class_data/new_class_data_len НЕ трогаем: мы класс не
+     * трансформируем. Перезапись нулём — вне спецификации JVMTI и
+     * ломала бы трансформации других агентов (authlib-injector). */
 
-    if (loader == NULL) return; /* bootstrap: JDK-имидж от лаунчера */
+    /* диагностика: нетривиальные загрузчики (первые 40) + все классы с evil */
+    static int hook_count = 0;
+    if (loader != NULL && hook_count < 40) {
+        hook_count++;
+        glog("хук[%d]: %s pd=%s", hook_count, name != NULL ? name : "(NULL)",
+             protection_domain != NULL ? "есть" : "NULL");
+    }
+    if (name != NULL && strstr(name, "evil") != NULL) {
+        glog("*** ХУК ВИДЕЛ %s ***", name);
+    }
+
+    if (loader == NULL) {
+        /* JDK-имидж от лаунчера — доверен. Известный предел: класс,
+         * определённый в bootstrap нативным кодом (JNI DefineClass из
+         * внедрённой dll), здесь неотличим от JDK-загрузки — ранние
+         * классы лаунчера тоже приходят без Java-кадров. Нативная
+         * инъекция = исполнение кода в процессе, это уровень ОС/антивируса
+         * и серверной аналитики, не класс-гварда. */
+        return;
+    }
 
     jlong tag = 0;
     if ((*GUARD_JVMTI)->GetTag(GUARD_JVMTI, loader, &tag) == JVMTI_ERROR_NONE
@@ -292,6 +515,11 @@ guard_class_hook(jvmtiEnv *jvmti, JNIEnv *jni, jclass class_being_redefined,
 
     if (protection_domain != NULL) {
         /* класс из файла: CodeSource должен указывать в манифест */
+        static int pd_logged = 0;
+        if (pd_logged < 15) {
+            pd_logged++;
+            glog("PD-ветка: %s handshake=%d", name != NULL ? name : "?", CLASSPATH_RECEIVED);
+        }
         if (!CLASSPATH_RECEIVED) {
             /* handshake не прошёл: доверяем диску (манифест+liveVerify),
              * помечаем загрузчик, чтобы синтетика миксинов не шумела */
@@ -325,11 +553,69 @@ guard_class_hook(jvmtiEnv *jvmti, JNIEnv *jni, jclass class_being_redefined,
             }
             (*jni)->ExceptionClear(jni);
         }
+        if (location == NULL) {
+            /* CodeSource без локации: класс определён из памяти. Провенанс
+             * решает: движки из доверенных jar проходят, чужой код — нет. */
+            (*jni)->PopLocalFrame(jni, NULL);
+            char offender[256];
+            offender[0] = '\0';
+            stack_verdict_t v = guard_stack_provenance(jni, jvmti, offender, sizeof(offender));
+            if (v == STACK_NATIVE) { guard_stop(jni, name, "native-define"); return; }
+            if (v == STACK_UNTRUSTED) {
+                if (offender[0] != '\0') glog("недоверенный кадр: %s", offender);
+                guard_stop(jni, name, "memory-define-untrusted-caller");
+                return;
+            }
+            return; /* генератор из доверенного кода — самоопределение */
+        }
         if (location != NULL) {
             const char *loc = (*jni)->GetStringUTFChars(jni, location, NULL);
+            static int loc_logged = 0;
+            if (loc_logged < 15) {
+                loc_logged++;
+                glog("PD-ветка: локация %s = %s", name != NULL ? name : "?", loc);
+            }
+            if (strncmp(loc, "jrt:", 4) == 0) {
+                /* класс из образа исполнения JDK (platform-модули типа
+                 * jdk.zipfs): сам образ доставлен лаунчером, доверяем и
+                 * помечаем загрузчик, чтобы не гонять отражение на каждый
+                 * класс JDK. */
+                (*GUARD_JVMTI)->SetTag(GUARD_JVMTI, loader, TAG_TRUSTED);
+                (*jni)->ReleaseStringUTFChars(jni, location, loc);
+                (*jni)->PopLocalFrame(jni, NULL);
+                return;
+            }
             if (loc != NULL) {
-                const char *p = loc;
-                if (strncmp(p, "file:", 5) == 0) p += 5;
+                /* Нормализация локации: union:/bundle:/file: → файл,
+                 * %XX-декодирование, срез маркера вложенного jar (#N!/).
+                 * Без этого классы модлаунчера и jar-in-jar не совпадают
+                 * с F-списком. */
+                const char *src = loc;
+                if (strncmp(src, "union:", 6) == 0) src += 6;
+                else if (strncmp(src, "bundle:", 7) == 0) src += 7;
+                else if (strncmp(src, "file:", 5) == 0) src += 5;
+                char decoded[4096];
+                size_t dl = 0;
+                for (const char *q = src; *q != '\0' && dl + 1 < sizeof(decoded); q++) {
+                    if (*q == '#') break;              /* union: ...jar#N!/ */
+                    if (*q == '%' && isxdigit((unsigned char) q[1])
+                                  && isxdigit((unsigned char) q[2])) {
+                        char hex[3] = { q[1], q[2], '\0' };
+                        decoded[dl++] = (char) strtol(hex, NULL, 16);
+                        q += 2;
+                    } else {
+                        decoded[dl++] = *q;
+                    }
+                }
+                decoded[dl] = '\0';
+                /* %23 декодируется в '#' уже здесь — срезаем номер jar
+                 * в union-URL (...jar#166!/) ПОСЛЕ декодирования */
+                char *hash = strchr(decoded, '#');
+                if (hash != NULL) { dl = (size_t) (hash - decoded); decoded[dl] = '\0'; }
+                char *bang = strstr(decoded, "!/");    /* вложенный jar */
+                if (bang != NULL) { dl = (size_t) (bang - decoded); decoded[dl] = '\0'; }
+                while (dl > 0 && decoded[dl - 1] == '/') decoded[--dl] = '\0';
+                const char *p = decoded;
                 while (*p == '/') p++;
                 char norm[4096];
                 size_t n = strlen(p);
@@ -359,14 +645,35 @@ guard_class_hook(jvmtiEnv *jvmti, JNIEnv *jni, jclass class_being_redefined,
     }
 
     /* ProtectionDomain == NULL: генерированный класс (синтетика миксинов,
-     * лямбды, ASM). Доверяем только загрузчикам с тегом доверия. */
-    guard_stop(jni, name, "generated-untagged-loader");
+     * лямбды, ASM). Провенанс стека решает: движки из доверенных jar
+     * проходят, чужой код — нет. */
+    char offender[256];
+    offender[0] = '\0';
+    stack_verdict_t v = guard_stack_provenance(jni, jvmti, offender, sizeof(offender));
+    if (v == STACK_NATIVE) { guard_stop(jni, name, "native-define"); return; }
+    if (v == STACK_UNTRUSTED) {
+        if (offender[0] != '\0') glog("недоверенный кадр: %s", offender);
+        guard_stop(jni, name, "generated-untagged-loader");
+        return;
+    }
 }
 
-JNIEXPORT jint JNICALL
-Agent_OnLoad(JavaVM *vm, char *options, void *reserved) {
-    (void) reserved;
+/* Внутренняя логика точки входа JVM. Экспортирует Agent_OnLoad Rust-shim
+ * (guard_shim.rs, генерируется в build.rs ядра), он же передаёт аргументы. */
+jint laminara_agent_onload(JavaVM *vm, char *options) {
     GUARD_VM = vm;
+
+#ifdef _WIN32
+    char tmpdir[MAX_PATH];
+    if (GetTempPathA(MAX_PATH, tmpdir) > 0) {
+        char logpath[MAX_PATH];
+        snprintf(logpath, sizeof(logpath), "%slaminara-guard.log", tmpdir);
+        GUARD_LOG = fopen(logpath, "a");
+    }
+#else
+    GUARD_LOG = fopen("/tmp/laminara-guard.log", "a");
+#endif
+    glog("=== OnLoad, опции агента: %s", options != NULL ? options : "(нет)");
 
     if (options != NULL) {
         char *ctx = NULL;
@@ -407,22 +714,25 @@ Agent_OnLoad(JavaVM *vm, char *options, void *reserved) {
     memset(&caps, 0, sizeof(caps));
     caps.can_tag_objects = 1;
     caps.can_generate_all_class_hook_events = 1;
-    (*GUARD_JVMTI)->AddCapabilities(GUARD_JVMTI, &caps);
+    jvmtiError cap_err = (*GUARD_JVMTI)->AddCapabilities(GUARD_JVMTI, &caps);
 
     jvmtiEventCallbacks cb;
     memset(&cb, 0, sizeof(cb));
     cb.ClassFileLoadHook = &guard_class_hook;
-    (*GUARD_JVMTI)->SetEventCallbacks(GUARD_JVMTI, &cb, (jint) sizeof(cb));
-    (*GUARD_JVMTI)->SetEventNotificationMode(GUARD_JVMTI, JVMTI_ENABLE,
+    jvmtiError cb_err = (*GUARD_JVMTI)->SetEventCallbacks(GUARD_JVMTI, &cb, (jint) sizeof(cb));
+    jvmtiError en_err = (*GUARD_JVMTI)->SetEventNotificationMode(GUARD_JVMTI, JVMTI_ENABLE,
                                             JVMTI_EVENT_CLASS_FILE_LOAD_HOOK, NULL);
+    glog("JVMTI: capabilities=%d callbacks=%d cflh=%d (0=OK)",
+         (int) cap_err, (int) cb_err, (int) en_err);
+    jvmtiPhase phase = JVMTI_PHASE_ONLOAD;
+    (*GUARD_JVMTI)->GetPhase(GUARD_JVMTI, &phase);
+    glog("фаза после настройки: %d (10=LIVE, 1=ONLOAD, 6=PRIMORDIAL)", (int) phase);
 
     guard_connect(); /* ретраи внутри, игру не блокирует */
     return JNI_OK;
 }
 
-JNIEXPORT void JNICALL
-Agent_OnUnload(JavaVM *vm) {
-    (void) vm;
+void laminara_agent_onunload(JavaVM *vm) {
 #ifdef _WIN32
     if (GUARD_SOCK != INVALID_SOCKET) closesocket(GUARD_SOCK);
     WSACleanup();
