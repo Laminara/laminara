@@ -45,7 +45,7 @@ jobs:
             tag=$(gh release view --repo Laminara/laminara --json tagName --jq .tagName)
           fi
           echo "ref=$tag" >> "$GITHUB_OUTPUT"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          if [ "$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = "false" ]; then
             echo "Шаблоны для $tag уже выпущены"
             echo "publish=false" >> "$GITHUB_OUTPUT"
             if [ -n "$CRON" ]; then
@@ -56,6 +56,10 @@ jobs:
           else
             echo "Собираю шаблоны для $tag"
             { echo "build=true"; echo "publish=true"; } >> "$GITHUB_OUTPUT"
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+              gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+                --title "Лаунчер $tag" \
+                --notes "Шаблоны лаунчера со своим дизайном, собранные на Laminara $tag."
           fi
 
   launcher:
@@ -67,6 +71,7 @@ jobs:
       laminara-ref: ${{ needs.plan.outputs.ref }}
       skin-repository: ${{ github.repository }}
       skin-ref: ${{ github.sha }}
+      publish-tag: ${{ needs.plan.outputs.publish == 'true' && needs.plan.outputs.ref || '' }}
 
   publish:
     name: Публикация
@@ -74,21 +79,13 @@ jobs:
     if: needs.plan.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: release-*
-          merge-multiple: true
-          path: release
-
-      - name: Посчитать контрольные суммы
-        run: cd release && sha256sum laminara-* > checksums.txt && cat checksums.txt
-
-      - name: Выпустить шаблоны
+      - name: Посчитать контрольные суммы и выпустить
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.ref }}
         run: |
-          gh release create "$TAG" release/* \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "Лаунчер $TAG" \
-            --notes "Шаблоны лаунчера со своим дизайном, собранные на Laminara $TAG."
+          mkdir release
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir release --pattern 'laminara-*'
+          cd release && sha256sum laminara-* > checksums.txt && cat checksums.txt
+          gh release upload "$TAG" checksums.txt --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false --latest

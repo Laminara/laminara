@@ -160,6 +160,13 @@ import ParamField from "@site/components/ParamField.astro";
 
 Подробнее — [Новости](/launcher/news).
 
+## roles
+
+<ParamField path="source.type" type="string">`sql`. Без блока `roles` сервер не запрашивает роли игроков.</ParamField>
+<ParamField path="source.config.driver" type="string">`postgres`, `mysql` или `sqlite`.</ParamField>
+<ParamField path="source.config.dsn" type="string">Строка подключения к базе ролей.</ParamField>
+<ParamField path="source.config.query" type="string">Запрос принимает UUID, логин и имя сборки, возвращает название и цвет роли. См. [пример для CMS](/server/roles).</ParamField>
+
 ## update
 
 <ParamField path="check" type="boolean">Смотреть релизы на GitHub раз в `interval` и писать в лог, когда выходит версия свежее. По умолчанию `true`.</ParamField>

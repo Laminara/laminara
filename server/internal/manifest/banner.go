@@ -18,7 +18,7 @@ const maxBannerBytes = 4 << 20
 
 var bannerKinds = []string{"image/png", "image/jpeg", "image/gif", "image/webp"}
 
-func (b *Builder) banner(ctx context.Context, settingsRoot, source string) (*corev1.ObjectRef, error) {
+func (b *Builder) picture(ctx context.Context, settingsRoot, source, label string) (*corev1.ObjectRef, error) {
 	source = strings.TrimSpace(source)
 	if source == "" {
 		return nil, nil
@@ -29,23 +29,27 @@ func (b *Builder) banner(ctx context.Context, settingsRoot, source string) (*cor
 	}
 	file, err := os.Open(path)
 	if err != nil {
-		return nil, fmt.Errorf("картинка сборки %s не открывается: %w", source, err)
+		return nil, fmt.Errorf("%s %s не открывается: %w", label, source, err)
 	}
 	defer file.Close()
 	info, err := file.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("картинка сборки %s не читается: %w", source, err)
+		return nil, fmt.Errorf("%s %s не читается: %w", label, source, err)
 	}
 	if info.Size() > maxBannerBytes {
-		return nil, fmt.Errorf("картинка сборки %s весит больше %d МБ — уменьшите её", source, maxBannerBytes>>20)
+		return nil, fmt.Errorf("%s %s весит больше %d МБ — уменьшите её", label, source, maxBannerBytes>>20)
 	}
 	head := make([]byte, 512)
 	read, err := io.ReadFull(file, head)
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return nil, fmt.Errorf("картинка сборки %s не читается: %w", source, err)
+		return nil, fmt.Errorf("%s %s не читается: %w", label, source, err)
 	}
 	if !slices.Contains(bannerKinds, http.DetectContentType(head[:read])) {
-		return nil, fmt.Errorf("%s не похож на картинку PNG, JPEG, GIF или WebP — для сборки нужна картинка", source)
+		return nil, fmt.Errorf("%s %s должна быть в формате PNG, JPEG, GIF или WebP", label, source)
 	}
-	return b.cas.PutFile(ctx, path)
+	ref, err := b.cas.PutFile(ctx, path)
+	if err != nil {
+		return nil, fmt.Errorf("%s %s не сохранилась: %w", label, source, err)
+	}
+	return ref, nil
 }

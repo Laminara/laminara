@@ -245,6 +245,7 @@ type Summary struct {
 	Tagline       string
 	Description   string
 	Banner        *corev1.ObjectRef
+	Cover         *corev1.ObjectRef
 	Loader        string
 	HasFeatures   bool
 	Platforms     []corev1.Platform
@@ -277,6 +278,7 @@ func (c *Catalog) Summaries(want corev1.Platform) ([]Summary, error) {
 			Tagline:       m.Tagline,
 			Description:   m.Description,
 			Banner:        m.Banner,
+			Cover:         m.Cover,
 			Loader:        m.Loader,
 			HasFeatures:   m.Features != nil && len(m.Features.Groups) > 0,
 			Platforms:     supported,

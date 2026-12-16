@@ -1364,22 +1364,27 @@ impl App {
     fn request_pictures(self: &Rc<Self>) {
         let wanted: Vec<(Vec<u8>, ObjectRef)> = {
             let mut model = self.model.borrow_mut();
-            let wanted: Vec<(Vec<u8>, ObjectRef)> = model
-                .builds
+            let ModelState {
+                builds, pictures, ..
+            } = &mut *model;
+            builds
                 .iter()
-                .filter_map(|build| Some((picture_key(build)?, build.banner.clone()?)))
-                .filter(|(key, _)| !model.pictures.contains_key(key))
-                .collect();
-            for (key, _) in &wanted {
-                model.pictures.insert(key.clone(), None);
-            }
-            wanted
+                .flat_map(|build| build.banner.iter().chain(&build.cover))
+                .filter_map(|object| {
+                    let key = picture_key(object)?;
+                    if pictures.contains_key(key) {
+                        return None;
+                    }
+                    pictures.insert(key.to_vec(), None);
+                    Some((key.to_vec(), object.clone()))
+                })
+                .collect()
         };
-        for (key, banner) in wanted {
+        for (key, object) in wanted {
             self.spawn(move |app| async move {
                 let state = app.state.clone();
                 let bytes =
-                    on_core(async move { commands::build_picture(&state, banner).await }).await;
+                    on_core(async move { commands::build_picture(&state, object).await }).await;
                 let picture = bytes.ok().as_deref().and_then(media::picture_bytes);
                 {
                     let mut model = app.model.borrow_mut();
@@ -2414,12 +2419,8 @@ fn loader_label(loader: &str) -> String {
     }
 }
 
-fn picture_key(build: &BuildDto) -> Option<Vec<u8>> {
-    build
-        .banner
-        .as_ref()
-        .and_then(|banner| banner.hash.as_ref())
-        .map(|hash| hash.value.clone())
+fn picture_key(object: &ObjectRef) -> Option<&[u8]> {
+    Some(&object.hash.as_ref()?.value)
 }
 
 fn build_item(
@@ -2428,9 +2429,9 @@ fn build_item(
     pictures: &HashMap<Vec<u8>, Option<slint::Image>>,
 ) -> BuildItem {
     let block = block_of(build);
-    let banner = picture_key(build)
-        .and_then(|key| pictures.get(&key))
-        .and_then(Option::clone);
+    let cached = |object: &ObjectRef| pictures.get(picture_key(object)?)?.clone();
+    let banner = build.banner.as_ref().and_then(cached);
+    let cover = build.cover.as_ref().and_then(cached);
     let online = players
         .and_then(|players| players.per_build.get(&build.name))
         .filter(|players| players.max > 0);
@@ -2446,8 +2447,12 @@ fn build_item(
         size: format::bytes(build.size_bytes).into(),
         tagline: build.tagline.as_str().into(),
         description: build.description.as_str().into(),
+        role: build.role.as_str().into(),
+        role_color: palette::parse(&build.role_color).unwrap_or_default(),
         has_banner: banner.is_some(),
         banner: banner.unwrap_or_default(),
+        has_cover: cover.is_some(),
+        cover: cover.unwrap_or_default(),
         install: match build.install {
             InstallState::Installed => Install::Installed,
             InstallState::Outdated => Install::Outdated,

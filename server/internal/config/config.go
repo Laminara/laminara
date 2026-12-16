@@ -13,6 +13,7 @@ import (
 	"github.com/laminara/laminara/server/internal/news"
 	"github.com/laminara/laminara/server/internal/ratelimit"
 	"github.com/laminara/laminara/server/internal/redisconf"
+	"github.com/laminara/laminara/server/internal/roles"
 	"github.com/laminara/laminara/server/internal/webconsole"
 )
 
@@ -30,6 +31,7 @@ type Config struct {
 	HWID      *hwid.Config       `json:"hwid"`
 	RateLimit *ratelimit.Config  `json:"rateLimit"`
 	News      *news.Config       `json:"news"`
+	Roles     *roles.Config      `json:"roles,omitempty"`
 	Console   *webconsole.Config `json:"console"`
 	Update    *UpdateConfig      `json:"update"`
 	Log       *LogConfig         `json:"log"`

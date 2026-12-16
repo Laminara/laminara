@@ -41,6 +41,7 @@ type Settings struct {
 	Tagline          string       `json:"tagline,omitempty"`
 	Description      string       `json:"description,omitempty"`
 	Banner           string       `json:"banner,omitempty"`
+	Cover            string       `json:"cover,omitempty"`
 	Loader           string       `json:"loader"`
 	Install          string       `json:"install,omitempty"`
 	Compat           string       `json:"compat,omitempty"`

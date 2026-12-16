@@ -19,6 +19,10 @@ on:
         description: Папка скина внутри его репозитория, где лежит main.slint
         type: string
         default: skin
+      publish-tag:
+        description: Черновик релиза в репозитории скина, куда положить шаблон; пусто — отдать артефактом
+        type: string
+        default: ""
 
 jobs:
   launcher:
@@ -126,7 +130,18 @@ jobs:
           cp "client/target/release/${{ matrix.built }}" "release/${{ matrix.artifact }}"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.publish-tag == ''
         with:
           name: release-${{ matrix.artifact }}
           path: release/*
           if-no-files-found: error
+          retention-days: 1
+
+      - name: Положить шаблон в релиз скина
+        if: inputs.publish-tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.publish-tag }}
+          REPO: ${{ inputs.skin-repository }}
+        run: gh release upload "$TAG" "release/${{ matrix.artifact }}" --repo "$REPO" --clobber

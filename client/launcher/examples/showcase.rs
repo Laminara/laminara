@@ -39,6 +39,8 @@ fn build(
 fn builds() -> Vec<BuildItem> {
     let mut items = plain_builds();
     items[0].tagline = "Техно-магическая сборка".into();
+    items[0].role = "Владелец".into();
+    items[0].role_color = slint::Color::from_rgb_u8(0xf5, 0x00, 0x00);
     items[0].description = "Добро пожаловать на Anarchy Universe! Здесь вы найдёте множество технологических и магических модов: автоматизируйте производство, стройте сложные механизмы и исследуйте мир.\n\nВанильное выживание с дополнительными плагинами для комфортной игры: приватные территории, система достижений, свои рецепты.".into();
     items
 }
@@ -391,6 +393,20 @@ fn hover(window: &slint::Window) {
     let Some(spot) = std::env::args().nth(3) else {
         return;
     };
+    if let Some(wheel) = spot.strip_prefix("wheel:") {
+        let numbers: Vec<f32> = wheel
+            .split(',')
+            .filter_map(|part| part.parse().ok())
+            .collect();
+        if let [x, y, delta] = numbers.as_slice() {
+            window.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(*x, *y),
+                delta_x: 0.0,
+                delta_y: *delta,
+            });
+        }
+        return;
+    }
     let points: Vec<slint::LogicalPosition> = spot
         .split('>')
         .filter_map(|point| {

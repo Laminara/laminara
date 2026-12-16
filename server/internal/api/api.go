@@ -23,6 +23,7 @@ import (
 	"github.com/laminara/laminara/server/internal/launchersvc"
 	"github.com/laminara/laminara/server/internal/news"
 	"github.com/laminara/laminara/server/internal/ratelimit"
+	"github.com/laminara/laminara/server/internal/roles"
 	"github.com/laminara/laminara/server/internal/storage"
 )
 
@@ -36,6 +37,7 @@ type Service struct {
 	limits        *ratelimit.Guard
 	proxies       *clientaddr.Trust
 	news          *news.Service
+	roles         *roles.Service
 	crashes       *crash.Service
 	log           *slog.Logger
 	tokens        *tokenCache
@@ -51,6 +53,7 @@ type Options struct {
 	Limits        *ratelimit.Guard
 	Proxies       *clientaddr.Trust
 	News          *news.Service
+	Roles         *roles.Service
 	Crashes       *crash.Service
 	Log           *slog.Logger
 }
@@ -66,6 +69,7 @@ func NewService(opts Options) *Service {
 		limits:        opts.Limits,
 		proxies:       opts.Proxies,
 		news:          opts.News,
+		roles:         opts.Roles,
 		crashes:       opts.Crashes,
 		log:           opts.Log,
 		tokens:        newTokenCache(),
@@ -172,13 +176,25 @@ func (s *Service) ListProfiles(ctx context.Context, req *connect.Request[apiv1.L
 	if err != nil {
 		return nil, err
 	}
-	subject, _ := s.subjectOf(ctx, req.Header())
+	subject, state := s.subjectOf(ctx, req.Header())
 	memo := s.access.Memo(subject)
+	player := roles.Player{UUID: subject.UUID, Username: subject.Username}
+	withRoles := state == tokenValid && s.roles != nil
+	roleCtx := ctx
+	if withRoles {
+		var cancel context.CancelFunc
+		roleCtx, cancel = context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+	}
 	resp := &apiv1.ListProfilesResponse{}
 	for _, summary := range summaries {
 		decision := memo.Decide(ctx, summary.Name)
 		if !decision.Allowed && decision.Hidden {
 			continue
+		}
+		var role roles.Role
+		if withRoles && roleCtx.Err() == nil {
+			role = s.roles.Role(roleCtx, player, summary.Name)
 		}
 		resp.Profiles = append(resp.Profiles, &apiv1.ProfileSummary{
 			Name:             summary.Name,
@@ -189,6 +205,9 @@ func (s *Service) ListProfiles(ctx context.Context, req *connect.Request[apiv1.L
 			Tagline:          summary.Tagline,
 			Description:      summary.Description,
 			Banner:           summary.Banner,
+			Cover:            summary.Cover,
+			Role:             role.Name,
+			RoleColor:        role.Color,
 			Loader:           summary.Loader,
 			HasFeatures:      summary.HasFeatures,
 			Platforms:        summary.Platforms,

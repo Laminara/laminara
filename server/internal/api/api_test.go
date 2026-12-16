@@ -20,6 +20,7 @@ import (
 	"github.com/laminara/laminara/server/internal/catalog"
 	"github.com/laminara/laminara/server/internal/manifest"
 	"github.com/laminara/laminara/server/internal/ratelimit"
+	"github.com/laminara/laminara/server/internal/roles"
 	"github.com/laminara/laminara/server/internal/storage"
 )
 
@@ -100,6 +101,39 @@ func TestListAndGetManifest(t *testing.T) {
 	if _, err := svc.Login(ctx, connect.NewRequest(&apiv1.LoginRequest{})); connect.CodeOf(err) != connect.CodeUnimplemented {
 		t.Fatalf("expected Unimplemented for nil auth, got %v", err)
 	}
+
+	t.Run("роль видит только вошедший игрок", func(t *testing.T) {
+		source, err := roles.New(&roles.Config{Source: roles.SourceConfig{
+			Type:   "sql",
+			Config: json.RawMessage(`{"driver":"sqlite","dsn":":memory:","query":"SELECT ? || '/' || ? || '/' || ?, '#f50000'"}`),
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		accounts := auth.NewService(secondFactorProvider{}, auth.NewMemorySessionStore(), auth.DefaultConfig())
+		tokens, err := accounts.Login(ctx, "neo", "matrix", "654321")
+		if err != nil {
+			t.Fatal(err)
+		}
+		service := api.NewService(api.Options{Catalog: catalog.New(dir), Auth: accounts, Roles: source})
+		req := connect.NewRequest(&apiv1.ListProfilesRequest{})
+		req.Header().Set("Authorization", "Bearer "+tokens.Access)
+		player, err := service.ListProfiles(ctx, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := auth.OfflineUUID("neo").String() + "/neo/pack"
+		if len(player.Msg.Profiles) != 1 || player.Msg.Profiles[0].Role != want || player.Msg.Profiles[0].RoleColor != "#f50000" {
+			t.Fatalf("сборки игрока: %v", player.Msg.Profiles)
+		}
+		guest, err := service.ListProfiles(ctx, connect.NewRequest(&apiv1.ListProfilesRequest{}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(guest.Msg.Profiles) != 1 || guest.Msg.Profiles[0].Role != "" || guest.Msg.Profiles[0].RoleColor != "" {
+			t.Fatalf("сборки гостя: %v", guest.Msg.Profiles)
+		}
+	})
 }
 
 func TestObjectHandler(t *testing.T) {
