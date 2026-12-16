@@ -683,13 +683,19 @@ impl Core {
 
         // Сторож классов: список доверенных файлов — весь манифест
         // (mods/, libraries/, версии — всё, что подписано сервером).
-        let trusted_files: Vec<String> = manifest
-            .manifest
-            .files
-            .iter()
-            .map(|f| f.path.clone())
-            .collect();
-        let guard = guard::deploy(&profile_dir, &trusted_files);
+        // Внедрение агента отключается конфигом: guard.agent = false.
+        let guard_settings = self.config().guard.clone();
+        let guard = if guard_settings.agent {
+            let trusted_files: Vec<String> = manifest
+                .manifest
+                .files
+                .iter()
+                .map(|f| f.path.clone())
+                .collect();
+            guard::deploy(&profile_dir, &trusted_files)
+        } else {
+            None
+        };
 
         let mut command = game_command(&LaunchInputs {
             profile: &launch_profile,
@@ -700,6 +706,7 @@ impl Core {
             yggdrasil_root: &yggdrasil_root,
             authlib_jar: &authlib_jar,
             guard_agent: guard.as_ref(),
+            guard: guard_settings,
             prefetch_b64: &prefetch,
             session,
             jvm_tuning: &jvm,
@@ -969,6 +976,7 @@ mod tests {
                 build_settings: std::collections::HashMap::new(),
                 stale_update: None,
                 game_console: false,
+                guard: crate::config::GuardSettings::default(),
             },
         )
         .unwrap()

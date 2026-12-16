@@ -33,6 +33,32 @@ fn default_memory_mb() -> u32 {
     4096
 }
 
+fn default_true() -> bool {
+    true
+}
+
+/// Переключатели сторожа классов (4-й уровень защиты).
+/// Позволяют выключать компоненты конфигом лаунчера без пересборки.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuardSettings {
+    /// Внедрять JVMTI-агент (-agentpath) в игру.
+    #[serde(default = "default_true")]
+    pub agent: bool,
+    /// Запрещать attach-механизм JVM (-XX:+DisableAttachMechanism).
+    #[serde(default = "default_true")]
+    pub disable_attach: bool,
+}
+
+impl Default for GuardSettings {
+    fn default() -> Self {
+        Self {
+            agent: true,
+            disable_attach: true,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientConfig {
@@ -62,6 +88,8 @@ pub struct ClientConfig {
     pub stale_update: Option<String>,
     #[serde(default)]
     pub game_console: bool,
+    #[serde(default)]
+    pub guard: GuardSettings,
 }
 
 impl ClientConfig {

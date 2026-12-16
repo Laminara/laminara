@@ -22,6 +22,8 @@ pub struct LaunchInputs<'a> {
     pub authlib_jar: &'a Path,
     /// Разложенный сторож (агент вшит в лаунчер, распакован в профиль).
     pub guard_agent: Option<&'a guard::GuardAgent>,
+    /// Переключатели сторожа из конфига лаунчера.
+    pub guard: crate::config::GuardSettings,
     pub prefetch_b64: &'a str,
     pub session: &'a GameSession,
     pub jvm_tuning: &'a [String],
@@ -93,6 +95,7 @@ pub(crate) fn game_command(input: &LaunchInputs) -> Result<tokio::process::Comma
         java_bin: &java_bin,
         natives_dir: &natives_dir,
         authlib_jar: &authlib_jar,
+        guard: input.guard.clone(),
         ..*input
     });
     let mut command = crate::process::async_command(&argv[0]);
@@ -130,7 +133,11 @@ pub fn build_argv(input: &LaunchInputs) -> Vec<String> {
     argv.extend(input.jvm_tuning.iter().cloned());
     // Чужой агент к живой игре не подцепится: Attach API закрыт.
     // Свои агенты (authlib-injector) это не задевает — они грузятся со стартом.
-    argv.push("-XX:+DisableAttachMechanism".into());
+    // Attach и агент вырубаются конфигом лаунчера (guard.disableAttach /
+    // guard.agent) — без пересборки.
+    if input.guard.disable_attach {
+        argv.push("-XX:+DisableAttachMechanism".into());
+    }
 
     argv.push(format!(
         "-javaagent:{}={}",
@@ -160,12 +167,14 @@ pub fn build_argv(input: &LaunchInputs) -> Vec<String> {
     // в libraries/laminara/guard/ профиля и регистрируется в полученном
     // манифесте (см. guard::manifest_entry). Живой контроль целостности
     // следит за бинарем как за любым файлом библиотек.
-    if let Some(agent) = input.guard_agent {
-        argv.push(format!(
-            "-agentpath:{}=port={},mode=enforce",
-            agent.path.to_string_lossy(),
-            agent.port
-        ));
+    if input.guard.agent {
+        if let Some(agent) = input.guard_agent {
+            argv.push(format!(
+                "-agentpath:{}=port={},mode=enforce",
+                agent.path.to_string_lossy(),
+                agent.port
+            ));
+        }
     }
 
     for arg in profile.jvm_args.iter().chain(input.extras.jvm_args.iter()) {
