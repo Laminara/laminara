@@ -98,7 +98,28 @@ fn deploy_guard() {
     let shim = out.join("guard_shim.rs");
     std::fs::write(
         &shim,
-        "// Автогенерация: экспорт точек входа сторожа\npub fn __keep() {}\n",
+        r#"// Автогенерация: экспорт точек входа сторожа
+use std::os::raw::{c_char, c_int, c_void};
+
+extern "C" {
+    fn laminara_agent_onload(vm: *mut c_void, options: *mut c_char) -> c_int;
+    fn laminara_agent_onunload(vm: *mut c_void);
+}
+
+#[no_mangle]
+pub extern "system" fn Agent_OnLoad(
+    vm: *mut c_void,
+    options: *mut c_char,
+    _reserved: *mut c_void,
+) -> c_int {
+    unsafe { laminara_agent_onload(vm, options) }
+}
+
+#[no_mangle]
+pub extern "system" fn Agent_OnUnload(vm: *mut c_void) {
+    unsafe { laminara_agent_onunload(vm) }
+}
+"#,
     )
     .expect("write guard shim");
 
@@ -111,12 +132,29 @@ fn deploy_guard() {
         "-o".into(),
         dll.display().to_string(),
     ];
-    if target_os == "windows" {
-        if target_env == "msvc" {
+    // Наши аргументы линковщик ставит в самый конец команды (после
+    // -nodefaultlibs), когда CRT уже прошёл. GNU ld резолвит за один проход
+    // слева направо, поэтому libc-символы C-архива не находятся: повторяем
+    // системные библиотеки ПОСЛЕ архива. MSVC-линкер пересканирует
+    // defaultlibs сам, ему достаточно ws2_32.
+    match target_os.as_str() {
+        "windows" if target_env == "msvc" => {
             rustc_args.push("-Clink-arg=ws2_32.lib".into());
-        } else {
-            rustc_args.push("-Clink-arg=-lws2_32".into());
         }
+        "windows" => {
+            for lib in ["-lws2_32", "-lkernel32", "-lmsvcrt", "-lmingwex"] {
+                rustc_args.push(format!("-Clink-arg={lib}"));
+            }
+        }
+        "linux" => {
+            for lib in ["-lc", "-lm", "-lpthread", "-ldl"] {
+                rustc_args.push(format!("-Clink-arg={lib}"));
+            }
+        }
+        "macos" => {
+            rustc_args.push("-Clink-arg=-lSystem".into());
+        }
+        _ => {}
     }
     let output = Command::new(std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into()))
         .args(&rustc_args)
@@ -129,8 +167,16 @@ fn deploy_guard() {
         );
     }
 
-    // 3. копия dll в OUT_DIR/guard.bin: её вшивает launch/guard.rs
+    // 3. копия dll в OUT_DIR/guard.bin: её вшивает launch/guard.rs.
+    //    Сразу проверяем экспорт точки входа: без Agent_OnLoad JVM отвергнет
+    //    агента у игрока — такой брак должен падать при сборке, а не в игре.
     let data = std::fs::read(&dll).expect("read guard dll");
+    if !data
+        .windows(b"Agent_OnLoad".len())
+        .any(|w| w == b"Agent_OnLoad")
+    {
+        panic!("сторож: {} не экспортирует Agent_OnLoad", dll.display());
+    }
     std::fs::write(out.join("guard.bin"), &data).expect("write guard.bin");
     println!("cargo:rerun-if-changed=../guard-agent/laminara_guard.c");
 }
