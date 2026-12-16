@@ -87,8 +87,6 @@ pub(crate) fn game_command(input: &LaunchInputs) -> Result<tokio::process::Comma
     let java_bin = std::path::absolute(input.java_bin)?;
     let natives_dir = std::path::absolute(input.natives_dir)?;
     let authlib_jar = std::path::absolute(input.authlib_jar)?;
-    // Сторож обязателен: файл кладёт синк из манифеста; его отсутствие
-    // после синка означает, что сборка устарела.
     let argv = build_argv(&LaunchInputs {
         profile_dir: &profile_dir,
         game_dir: &game_dir,
