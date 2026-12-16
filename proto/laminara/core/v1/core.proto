@@ -106,6 +106,7 @@ message Manifest {
   string tagline = 22;
   string description = 23;
   ObjectRef banner = 24;
+  ObjectRef cover = 25;
 }
 
 message MirrorList {

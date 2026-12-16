@@ -78,6 +78,11 @@ import { Aside, Card, CardGrid } from "@astrojs/starlight/components";
 нет или это не картинка, `publish` откажет и назовёт причину. Дизайн проекта получает её
 в полях `has-banner` и `banner` у `BuildItem`.
 
+В поле `cover` укажите путь к широкой картинке для страницы сервера, например `.laminara/cover.png`.
+Форматы и ограничение по размеру те же, что у `banner`. Рекомендуем соотношение сторон около 3,2:1
+(например, 2048×640 пикселей). Скин получает картинку через поля `has-cover` и `cover` у `BuildItem`.
+Если `has-cover` равно `false`, скин может показать `banner`.
+
 ## Правила для оператора
 
 <Aside type="caution">

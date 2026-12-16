@@ -107,11 +107,13 @@ func (s *Service) ApplyBuildSettings(ctx context.Context, name string, patch *ad
 }
 
 func buildSettingsSchema() []settings.Section {
+	const pictureHint = "Путь к PNG, JPEG, GIF или WebP до 4 МБ, например .laminara/"
 	return []settings.Section{{Key: "profile", Title: "Настройки сборки", Fields: []settings.Field{
 		{Key: "serverAddress", Label: "Игровой сервер", Kind: settings.KindText, Hint: "Адрес Minecraft-сервера, например play.example.com:25565"},
 		{Key: "tagline", Label: "Короткое описание", Kind: settings.KindText, Hint: "Одна строка под названием сборки, например «Техно-магическая сборка»"},
 		{Key: "description", Label: "Описание", Kind: settings.KindText, Hint: "Подробный текст о сборке; в лаунчере он стоит на странице сервера"},
-		{Key: "banner", Label: "Картинка", Kind: settings.KindText, Hint: "Путь к PNG, JPEG, GIF или WebP до 4 МБ, например .laminara/banner.png — папку .laminara игроки не скачивают"},
+		{Key: "banner", Label: "Картинка", Kind: settings.KindText, Hint: pictureHint + "banner.png — папку .laminara игроки не скачивают"},
+		{Key: "cover", Label: "Широкая картинка", Kind: settings.KindText, Hint: "Картинка на странице сервера. " + pictureHint + "cover.png. Рекомендуем соотношение сторон около 3,2:1 (2048×640). Папку .laminara/ игроки не скачивают"},
 		{Key: "userWritable", Label: "Файлы игрока", Kind: settings.KindList, Hint: "Пустой список: все файлы сборки проверяются и обновляются лаунчером."},
 		{Key: "enforced", Label: "Обязательные файлы", Kind: settings.KindList},
 		{Key: "jvmArgs", Label: "Аргументы Java", Kind: settings.KindList},

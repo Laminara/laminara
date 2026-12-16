@@ -72,7 +72,11 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 		return nil, err
 	}
 
-	banner, err := b.banner(ctx, settingsRoot, settings.Banner)
+	banner, err := b.picture(ctx, settingsRoot, settings.Banner, "картинка сборки")
+	if err != nil {
+		return nil, err
+	}
+	cover, err := b.picture(ctx, settingsRoot, settings.Cover, "широкая картинка сборки")
 	if err != nil {
 		return nil, err
 	}
@@ -197,6 +201,7 @@ func (b *Builder) BuildPlatform(ctx context.Context, sources Sources, settingsRo
 		Tagline:              settings.Tagline,
 		Description:          settings.Description,
 		Banner:               banner,
+		Cover:                cover,
 		Loader:               settings.Loader,
 		Features:             model,
 		Platform:             platform,

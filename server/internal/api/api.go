@@ -205,6 +205,7 @@ func (s *Service) ListProfiles(ctx context.Context, req *connect.Request[apiv1.L
 			Tagline:          summary.Tagline,
 			Description:      summary.Description,
 			Banner:           summary.Banner,
+			Cover:            summary.Cover,
 			Role:             role.Name,
 			RoleColor:        role.Color,
 			Loader:           summary.Loader,
