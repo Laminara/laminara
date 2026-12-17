@@ -587,7 +587,18 @@ impl Core {
             .manifest
             .files
             .push(crate::launch::guard::manifest_entry());
-        crate::sync::IntegrityWatch::start(&manifest.manifest, &self.profile_dir(profile))
+        // Вотчер получает тот же выбор опциональных, что и синк: включённый
+        // опционал охраняется правилами своей liveVerify-группы, выключенный —
+        // не существует для вотчера (его нет на диске).
+        let (_, active_files) = crate::features::resolve_active(
+            &manifest.manifest.features,
+            &self.build_settings(profile).feature_selection,
+        );
+        crate::sync::IntegrityWatch::start(
+            &manifest.manifest,
+            &self.profile_dir(profile),
+            &active_files,
+        )
     }
 
     pub async fn discard_broken(&self, profile: &str, deep: bool) -> Result<u64, CoreError> {

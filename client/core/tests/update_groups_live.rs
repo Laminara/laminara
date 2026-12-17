@@ -11,6 +11,7 @@
 //!   watch2 — синхронизация с группами: доброкачественные записи не триггерят,
 //!            порча/чужой файл ловятся вживую, «игра» (реальный процесс) глушится
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -107,14 +108,41 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
 }
 
+/// Живой процесс-«игра» на любой платформе: висит, пока тест не убьёт.
+fn dummy_game() -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let mut command = tokio::process::Command::new("powershell");
+        command.arg("-NoProfile").arg("-Command").arg("Start-Sleep -Seconds 600");
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = tokio::process::Command::new("sleep");
+        command.arg("120");
+        command
+    }
+}
+
 /// Запись «вопреки» биту только-чтения: так пишет и лаунчер (safety.rs),
 /// и любой реальный инструмент порчи — бит 0444 защищает только от случайностей.
 fn force_write(path: &Path, contents: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    if let Ok(meta) = std::fs::metadata(path) {
-        let mut perms = meta.permissions();
-        perms.set_mode(perms.mode() | 0o200);
-        std::fs::set_permissions(path, perms).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(perms.mode() | 0o200);
+            std::fs::set_permissions(path, perms).unwrap();
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            perms.set_readonly(false);
+            std::fs::set_permissions(path, perms).unwrap();
+        }
     }
     std::fs::write(path, contents).unwrap();
 }
@@ -289,7 +317,7 @@ async fn phase_watch1() {
     let outcome = run_sync(&fixture, &transport, &verified.manifest).await;
     println!("watch1 sync: {outcome:?}");
     let profile = fixture.root.join("profile");
-    let watch = sync::IntegrityWatch::start(&verified.manifest, &profile).unwrap();
+    let watch = sync::IntegrityWatch::start(&verified.manifest, &profile, &HashSet::new()).unwrap();
     assert!(
         watch.is_none(),
         "без liveVerify наблюдение не запускается"
@@ -315,13 +343,12 @@ async fn phase_watch2() {
         "индекс прошлой сессии",
     )
     .unwrap();
-    let watch = sync::IntegrityWatch::start(&manifest, &profile)
+    let watch = sync::IntegrityWatch::start(&manifest, &profile, &HashSet::new())
         .unwrap()
         .expect("с liveVerify наблюдение запускается");
 
     // «игра»: реальный живой процесс
-    let mut game = tokio::process::Command::new("sleep")
-        .arg("120")
+    let mut game = dummy_game()
         .spawn()
         .expect("игра должна запуститься");
 
@@ -353,11 +380,10 @@ async fn phase_watch2() {
     assert!(!status.success(), "процесс игры должен быть остановлен");
 
     // вторая «игра»: чужой файл в проверяемой папке
-    let watch2 = sync::IntegrityWatch::start(&manifest, &profile)
+    let watch2 = sync::IntegrityWatch::start(&manifest, &profile, &HashSet::new())
         .unwrap()
         .expect("повторное наблюдение");
-    let mut game2 = tokio::process::Command::new("sleep")
-        .arg("120")
+    let mut game2 = dummy_game()
         .spawn()
         .expect("вторая игра должна запуститься");
     std::fs::write(profile.join("libraries/injected.dll"), "инъекция").unwrap();

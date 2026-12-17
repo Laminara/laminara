@@ -80,9 +80,15 @@ pub struct IntegrityWatch {
 
 impl IntegrityWatch {
     /// Строит и запускает наблюдение. `None` — в сборке нет liveVerify-групп.
+    ///
+    /// `active_files` — файлы включённых опциональных (тот же выбор, что дал
+    /// синк): выключенный опционал не скачан, ждать его на диске нельзя,
+    /// иначе страховочный досмотр примет отсутствие за нарушение. Вернувшийся
+    /// на диск выключенный опционал остаётся чужим файлом — нарушение Added.
     pub fn start(
         manifest: &Manifest,
         profile_dir: &Path,
+        active_files: &HashSet<String>,
     ) -> Result<Option<IntegrityWatch>, CoreError> {
         if manifest.live_verify.is_empty() {
             return Ok(None);
@@ -95,6 +101,7 @@ impl IntegrityWatch {
         let profile_dir = std::fs::canonicalize(profile_dir)
             .map(|path| PathBuf::from(strip_verbatim(&path.to_string_lossy())))
             .unwrap_or_else(|_| profile_dir.to_path_buf());
+        let optional = crate::features::optional_paths(&manifest.features);
         let mut files = HashMap::new();
         let mut paths = BTreeSet::new();
         for file in &manifest.files {
@@ -104,6 +111,10 @@ impl IntegrityWatch {
             // Исключённые пути не учитываются ни в каких проверках — даже
             // если такой файл каким-то образом попал в манифест.
             if pattern::matches_any(&file.path, &manifest.verify_exclusion) {
+                continue;
+            }
+            // Выключенный опционал не входит в ожидания: его нет на диске.
+            if optional.contains(&file.path) && !active_files.contains(&file.path) {
                 continue;
             }
             let object = file
@@ -527,6 +538,7 @@ fn compare_file(
 mod tests {
     use super::*;
     use crate::proto::core::v1::{Hash, HashAlgo, ManifestFile, ObjectRef};
+    use std::collections::BTreeMap;
 
     fn write_file(profile: &Path, path: &str, data: &[u8]) -> PathBuf {
         let target = profile.join(path);
@@ -560,12 +572,36 @@ mod tests {
         manifest
     }
 
+    /// Манифесты тестов без фич: опциональных нет, выбор пуст.
+    fn start_watch(
+        manifest: &Manifest,
+        profile: &Path,
+    ) -> Result<Option<IntegrityWatch>, CoreError> {
+        IntegrityWatch::start(manifest, profile, &HashSet::new())
+    }
+
+    /// Модель фич: группа `mods` с одним опционалом `opt` и файлом `path`.
+    fn feature_model(path: &str) -> crate::proto::core::v1::FeatureModel {
+        crate::proto::core::v1::FeatureModel {
+            groups: vec![crate::proto::core::v1::FeatureGroup {
+                id: "mods".into(),
+                selection: crate::proto::core::v1::SelectionType::Multi as i32,
+                options: vec![crate::proto::core::v1::FeatureOption {
+                    id: "opt".into(),
+                    files: vec![path.into()],
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+        }
+    }
+
     #[test]
     fn no_verify_groups_means_no_watch() {
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "mods/a.jar", b"alpha");
         let manifest = Manifest::default();
-        let watch = IntegrityWatch::start(&manifest, dir.path()).unwrap();
+        let watch = start_watch(&manifest, dir.path()).unwrap();
         assert!(watch.is_none(), "nothing to verify means nothing to watch");
     }
 
@@ -674,7 +710,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "mods/a.jar", b"alpha");
         let manifest = manifest_with_verify(dir.path(), &["mods/"]);
-        let watch = IntegrityWatch::start(&manifest, dir.path())
+        let watch = start_watch(&manifest, dir.path())
             .unwrap()
             .unwrap();
 
@@ -692,7 +728,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "mods/a.jar", b"alpha");
         let manifest = manifest_with_verify(dir.path(), &["mods/"]);
-        let watch = IntegrityWatch::start(&manifest, dir.path())
+        let watch = start_watch(&manifest, dir.path())
             .unwrap()
             .unwrap();
 
@@ -716,7 +752,7 @@ mod tests {
         write_file(dir.path(), "mods/.index/cache.db", b"tech");
         let mut manifest = manifest_with_verify(dir.path(), &["mods/"]);
         manifest.verify_exclusion = vec!["mods/.index/".to_string()];
-        let watch = IntegrityWatch::start(&manifest, dir.path())
+        let watch = start_watch(&manifest, dir.path())
             .unwrap()
             .unwrap();
 
@@ -743,7 +779,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "mods/a.jar", b"alpha");
         let manifest = manifest_with_verify(dir.path(), &["mods/"]);
-        let watch = IntegrityWatch::start(&manifest, dir.path())
+        let watch = start_watch(&manifest, dir.path())
             .unwrap()
             .unwrap();
 
@@ -773,7 +809,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_file(dir.path(), "mods/a.jar", b"alpha");
         let manifest = manifest_with_verify(dir.path(), &["mods/"]);
-        let watch = IntegrityWatch::start(&manifest, dir.path())
+        let watch = start_watch(&manifest, dir.path())
             .unwrap()
             .unwrap();
 
@@ -795,6 +831,83 @@ mod tests {
         let _ = child.kill().await;
         let status = child.wait().await.unwrap();
         assert!(!status.success(), "game process must be stopped");
+    }
+
+    #[tokio::test]
+    async fn deselected_optional_is_not_expected_but_its_return_is_a_violation() {
+        // Механика опциональных в liveVerify-зоне: выключенный опционал не
+        // скачан, и вотчер не должен считать его отсутствие удалением. Но
+        // вернувшийся на диск файл — чужой: в сборке его нет.
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "mods/a.jar", b"alpha");
+        let mut manifest = manifest_with_verify(dir.path(), &["mods/"]);
+        manifest.files.push(ManifestFile {
+            path: "mods/opt.jar".into(),
+            object: blake3_ref(b"optional"),
+            policy: crate::proto::core::v1::FilePolicy::Enforced as i32,
+            ..Default::default()
+        });
+        manifest.features = Some(feature_model("mods/opt.jar"));
+
+        let watch = IntegrityWatch::start(&manifest, dir.path(), &HashSet::new())
+            .unwrap()
+            .unwrap();
+
+        // выключенного opt.jar нет на диске — тишина, а не «удалён»
+        let quiet = tokio::time::timeout(Duration::from_secs(3), watch.violated()).await;
+        assert!(
+            quiet.is_err(),
+            "выключенный опционал не должен считаться нарушением"
+        );
+
+        // вернулся на диск — чужой файл в зоне
+        write_file(dir.path(), "mods/opt.jar", b"optional");
+        let violation = tokio::time::timeout(Duration::from_secs(5), watch.violated())
+            .await
+            .expect("вернувшийся выключенный опционал должен ловиться")
+            .expect("наблюдатель жив");
+        assert_eq!(violation.path, "mods/opt.jar");
+        assert_eq!(violation.kind, ViolationKind::Added);
+    }
+
+    #[tokio::test]
+    async fn selected_optional_is_guarded_like_any_file() {
+        // Включённый опционал подчиняется защите своей liveVerify-группы:
+        // изменение или удаление ловятся как для обычного файла.
+        let dir = tempfile::tempdir().unwrap();
+        write_file(dir.path(), "mods/a.jar", b"alpha");
+        write_file(dir.path(), "mods/opt.jar", b"optional");
+        let mut manifest = manifest_with_verify(dir.path(), &["mods/"]);
+        manifest.files.push(ManifestFile {
+            path: "mods/opt.jar".into(),
+            object: blake3_ref(b"optional"),
+            policy: crate::proto::core::v1::FilePolicy::Enforced as i32,
+            ..Default::default()
+        });
+        manifest.features = Some(feature_model("mods/opt.jar"));
+
+        let selection = crate::features::FeatureSelection {
+            selected: BTreeMap::from([("mods".to_string(), vec!["opt".to_string()])]),
+        };
+        let (_, active_files) = crate::features::resolve_active(&manifest.features, &selection);
+        assert!(active_files.contains("mods/opt.jar"), "опция выбрана");
+
+        let watch = IntegrityWatch::start(&manifest, dir.path(), &active_files)
+            .unwrap()
+            .unwrap();
+
+        // включён и цел — тишина
+        let quiet = tokio::time::timeout(Duration::from_secs(2), watch.violated()).await;
+        assert!(quiet.is_err(), "включённый опционал не должен тревожить вотчер");
+
+        // испорчен — нарушение
+        write_file(dir.path(), "mods/opt.jar", b"tampered");
+        let violation = tokio::time::timeout(Duration::from_secs(5), watch.violated())
+            .await
+            .expect("порча включённого опционала должна ловиться")
+            .expect("наблюдатель жив");
+        assert_eq!(violation.path, "mods/opt.jar");
+        assert_eq!(violation.kind, ViolationKind::Modified);
     }
 
     #[test]
