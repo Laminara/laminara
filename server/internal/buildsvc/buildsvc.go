@@ -34,6 +34,7 @@ type Service struct {
 	signer          *manifest.Signer
 	profilesDir     string
 	published       *catalog.Catalog
+	guardDir        string
 	access          func(build string) string
 	emit            func(topic string, data map[string]string)
 }

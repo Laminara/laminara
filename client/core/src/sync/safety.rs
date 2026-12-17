@@ -191,6 +191,25 @@ pub(super) fn open_partial(path: &Path) -> io::Result<File> {
     Ok(file)
 }
 
+/// Убирает пустой каталог. Ссылки и непустое — не трогает:
+/// `Ok(false)` значит «нечего удалять». `remove_dir` не ходит вглубь,
+/// поэтому случайно снести дерево невозможно.
+pub(super) fn remove_dir(path: &Path) -> io::Result<bool> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_dir() || is_link(&metadata) {
+        return Ok(false);
+    }
+    match std::fs::remove_dir(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn remove_file(path: &Path) -> io::Result<bool> {
     let Some(metadata) = regular_metadata(path)? else {
         return Ok(false);

@@ -182,7 +182,7 @@ fn prune_refuses_symlinked_parents_and_traversal() {
     std::os::unix::fs::symlink(&outside, profile.join("mods")).unwrap();
     for path in ["mods/old.jar", "../outside/old.jar"] {
         let ledger = Ledger::from([(path.into(), owned(FilePolicy::Unspecified))]);
-        assert!(prune(&profile, &ledger, &HashSet::new()).is_err());
+        assert!(prune(&profile, &ledger, &HashSet::new(), &[], &[], &[]).is_err());
         assert_eq!(
             std::fs::read(outside.join("old.jar")).unwrap(),
             b"unrelated"

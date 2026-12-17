@@ -138,10 +138,10 @@ pub fn adopt_legacy(parent: Option<PathBuf>, name: &str) -> Option<PathBuf> {
     if legacy.is_dir() {
         match std::fs::rename(&legacy, &target) {
             Ok(()) => {
-                tracing::info!(from = %legacy.display(), to = %target.display(), "папка лаунчера переехала под имя проекта")
+                tracing::info!(from = %legacy.display(), to = %target.display(), "????? ???????? ????????? ??? ??? ???????")
             }
             Err(error) => {
-                tracing::warn!(%error, "не вышло перенести старую папку лаунчера — начинаю с чистой");
+                tracing::warn!(%error, "?? ????? ????????? ?????? ????? ???????? ? ??????? ? ??????");
                 return Some(target);
             }
         }
@@ -210,6 +210,7 @@ fn load_or_bootstrap(paths: &LaminaraPaths, data_dir: &Path) -> Result<ClientCon
         build_settings: std::collections::HashMap::new(),
         stale_update: None,
         game_console: false,
+        guard: Default::default(),
     };
     config.save(&file).map_err(|e| e.to_string())?;
     Ok(config)
@@ -261,7 +262,7 @@ mod storage_tests {
 
     #[test]
     fn folder_name_survives_real_project_names() {
-        assert_eq!(sanitise_folder("Мир Приключений"), "Мир Приключений");
+        assert_eq!(sanitise_folder("??? ???????????"), "??? ???????????");
         assert_eq!(sanitise_folder("  MagicWorld  "), "MagicWorld");
     }
 
@@ -271,10 +272,10 @@ mod storage_tests {
             "../../etc",
             "a/b",
             r"c\d",
-            "имя:двоеточие",
-            "звёзды*?",
-            "кавычки\"",
-            "труба|",
+            "???:?????????",
+            "??????*?",
+            "???????\"",
+            "?????|",
         ] {
             let cleaned = sanitise_folder(raw);
             assert!(
@@ -285,7 +286,7 @@ mod storage_tests {
                     && !cleaned.contains('?')
                     && !cleaned.contains('"')
                     && !cleaned.contains('|'),
-                "имя {raw:?} превратилось в {cleaned:?}"
+                "??? {raw:?} ???????????? ? {cleaned:?}"
             );
         }
         assert_eq!(sanitise_folder("...."), "");
@@ -299,36 +300,36 @@ mod storage_tests {
         std::fs::create_dir_all(legacy.join("games")).unwrap();
         std::fs::write(legacy.join("config.json"), "{}").unwrap();
 
-        let moved = adopt_legacy(Some(parent.path().to_path_buf()), "МойПроект").unwrap();
+        let moved = adopt_legacy(Some(parent.path().to_path_buf()), "?????????").unwrap();
 
-        assert_eq!(moved, parent.path().join("МойПроект"));
+        assert_eq!(moved, parent.path().join("?????????"));
         assert!(
             moved.join("games").is_dir(),
-            "сборки игрока потерялись при переезде"
+            "?????? ?????? ?????????? ??? ????????"
         );
         assert!(
             moved.join("config.json").is_file(),
-            "настройки потерялись при переезде"
+            "????????? ?????????? ??? ????????"
         );
-        assert!(!legacy.exists(), "старая папка осталась дублировать данные");
+        assert!(!legacy.exists(), "?????? ????? ???????? ??????????? ??????");
     }
 
     #[test]
     fn existing_project_folder_is_left_alone() {
         let parent = tempfile::tempdir().unwrap();
         let legacy = parent.path().join(LEGACY_STORAGE_NAME);
-        let mine = parent.path().join("МойПроект");
+        let mine = parent.path().join("?????????");
         std::fs::create_dir_all(&legacy).unwrap();
         std::fs::create_dir_all(&mine).unwrap();
-        std::fs::write(mine.join("config.json"), "{\"свой\":true}").unwrap();
+        std::fs::write(mine.join("config.json"), "{\"????\":true}").unwrap();
 
-        let chosen = adopt_legacy(Some(parent.path().to_path_buf()), "МойПроект").unwrap();
+        let chosen = adopt_legacy(Some(parent.path().to_path_buf()), "?????????").unwrap();
 
         assert_eq!(chosen, mine);
         assert_eq!(
             std::fs::read_to_string(mine.join("config.json")).unwrap(),
-            "{\"свой\":true}"
+            "{\"????\":true}"
         );
-        assert!(legacy.exists(), "чужую папку трогать не нужно");
+        assert!(legacy.exists(), "????? ????? ??????? ?? ?????");
     }
 }

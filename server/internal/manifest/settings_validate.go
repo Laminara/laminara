@@ -13,11 +13,21 @@ func ValidateSettings(sources []Sources, value Settings) error {
 	if err := validateBuildArgs(value.JvmArgs, value.GameArgs, value.Classpath); err != nil {
 		return err
 	}
+	if err := pathpolicy.ValidatePatterns("verifyExclusion", value.VerifyExclusion); err != nil {
+		return err
+	}
+	if err := pathpolicy.ValidatePatterns("liveVerify", value.LiveVerify); err != nil {
+		return err
+	}
+	if err := validateExclusionCoverage(value.VerifyExclusion); err != nil {
+		return err
+	}
 	if len(sources) == 0 {
 		return validateFeatures(featureModelFromSpec(value.Features), map[string]corev1.FilePolicy{})
 	}
 	for _, source := range sources {
 		policy := map[string]corev1.FilePolicy{}
+		var excluded []string
 		for index, root := range []string{source.Shared, source.Platform} {
 			if index == 1 && root == source.Shared {
 				continue
@@ -43,7 +53,12 @@ func ValidateSettings(sources []Sources, value Settings) error {
 					return err
 				}
 				relative = filepath.ToSlash(relative)
-				policy[relative] = pathpolicy.Resolve(relative, value.UserWritable, value.Enforced)
+				rule, skipped, _ := pathpolicy.ResolveGroups(relative, value.VerifyExclusion, value.LiveVerify, value.Enforced, value.UserWritable)
+				if skipped {
+					excluded = append(excluded, relative)
+					return nil
+				}
+				policy[relative] = rule
 				return nil
 			})
 			if err != nil {
@@ -53,6 +68,9 @@ func ValidateSettings(sources []Sources, value Settings) error {
 		files := make([]*corev1.ManifestFile, 0, len(policy))
 		for path, rule := range policy {
 			files = append(files, &corev1.ManifestFile{Path: path, Policy: rule})
+		}
+		if err := validateExclusionPaths(excluded); err != nil {
+			return err
 		}
 		if err := validatePolicies(files); err != nil {
 			return err

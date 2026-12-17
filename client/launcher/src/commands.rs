@@ -824,7 +824,14 @@ pub async fn launch(state: &Arc<AppState>, profile: String) -> Result<u64, Failu
         .await
         .map_err(|e| player_error(&format!("launch failed for {profile}"), e))?;
 
-    let game = console::watch(state.clone(), &profile, child);
+    let integrity = match state.core.integrity_watch(&profile).await {
+        Ok(integrity) => integrity,
+        Err(error) => {
+            tracing::warn!("integrity watch for {profile} unavailable: {error}");
+            None
+        }
+    };
+    let game = console::watch(state.clone(), &profile, child, integrity);
     let session = game.session;
     *running = Some(game);
     drop(running);
@@ -1140,14 +1147,27 @@ pub async fn apply_update(
     refuse_while_playing(state).await?;
     let target = state
         .core
-        .apply_update(env!("LAMINARA_VERSION"), on_progress)
+        .apply_update(
+            env!("LAMINARA_VERSION"),
+            &[(UPDATED_TO, version.as_str())],
+            on_progress,
+        )
         .await
         .map_err(|e| player_error("update failed", e))?;
-
-    tracing::info!("launcher updated, relaunching {}", target.display());
-    let _ = laminara_core::process::command(&target)
-        .env(UPDATED_TO, &version)
-        .spawn();
+    match target {
+        Some(path) => {
+            // Файл уже заменён — запускаем новый бинарь сами.
+            tracing::info!("launcher updated, relaunching {}", path.display());
+            let _ = laminara_core::process::command(&path)
+                .env(UPDATED_TO, &version)
+                .spawn();
+        }
+        None => {
+            // Помощник дождётся нашего выхода, подменит файл и запустит
+            // лаунчер сам — путь на диске не исчезнет, иконка останется.
+            tracing::info!("launcher updated, the helper will relaunch it");
+        }
+    }
     crate::ui::quit();
     Ok(())
 }

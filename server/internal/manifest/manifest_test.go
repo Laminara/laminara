@@ -215,3 +215,190 @@ func TestALibraryTheLoaderOpensByPathIsPublishedToo(t *testing.T) {
 		t.Fatal("инструмент установщика игроку не нужен")
 	}
 }
+
+func writeSettings(t *testing.T, root string, settings manifest.Settings) {
+	t.Helper()
+	data, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, manifest.SettingsFileName), data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerifyExclusionSkipsIndexing(t *testing.T) {
+	ctx := context.Background()
+	cas, _ := newCAS(t)
+	root := writeTree(t, map[string]string{
+		"mods/a.jar":            "alpha",
+		"mods/.index/cache.bin": "cache",
+		"tech/notes.txt":        "local-only",
+		"config/b.txt":          "bravo",
+	})
+	writeSettings(t, root, manifest.Settings{
+		UserWritable:    []string{"config/"},
+		Enforced:        []string{},
+		VerifyExclusion: []string{"mods/.index/", "tech/"},
+		LiveVerify:    []string{},
+	})
+	built, err := manifest.NewBuilder(cas).Build(ctx, root, "test-pack", "1.0.0")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	paths := map[string]bool{}
+	for _, file := range built.Files {
+		paths[file.Path] = true
+	}
+	if paths["mods/.index/cache.bin"] || paths["tech/notes.txt"] {
+		t.Fatalf("excluded files must not be indexed: %v", paths)
+	}
+	if !paths["mods/a.jar"] || !paths["config/b.txt"] {
+		t.Fatalf("regular files must survive: %v", paths)
+	}
+	if built.TotalSize != uint64(len("alpha")+len("bravo")) {
+		t.Fatalf("excluded bytes leaked into total: %d", built.TotalSize)
+	}
+	if len(built.VerifyExclusion) != 2 {
+		t.Fatalf("verifyExclusion must be carried to the manifest: %v", built.VerifyExclusion)
+	}
+}
+
+func TestLiveVerifyBehavesLikeEnforced(t *testing.T) {
+	ctx := context.Background()
+	cas, _ := newCAS(t)
+	root := writeTree(t, map[string]string{
+		"mods/a.jar":   "alpha",
+		"options.txt":  "options",
+		"config/b.txt": "bravo",
+	})
+	writeSettings(t, root, manifest.Settings{
+		UserWritable: []string{"options.txt", "config/"},
+		LiveVerify: []string{"mods/"},
+	})
+	built, err := manifest.NewBuilder(cas).Build(ctx, root, "test-pack", "1.0.0")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	policy := map[string]corev1.FilePolicy{}
+	for _, file := range built.Files {
+		policy[file.Path] = file.Policy
+	}
+	if policy["mods/a.jar"] != corev1.FilePolicy_FILE_POLICY_ENFORCED {
+		t.Fatalf("verify file must behave like enforced at startup, got %v", policy["mods/a.jar"])
+	}
+	if policy["options.txt"] != corev1.FilePolicy_FILE_POLICY_USER_WRITABLE {
+		t.Fatalf("writable file must stay writable, got %v", policy["options.txt"])
+	}
+	if len(built.LiveVerify) != 1 || built.LiveVerify[0] != "mods/" {
+		t.Fatalf("liveVerify must be carried to the manifest: %v", built.LiveVerify)
+	}
+}
+
+func TestBuildRejectsCriticalExclusions(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name       string
+		exclusions []string
+		tree       map[string]string
+	}{
+		{"mods целиком", []string{"mods/"}, map[string]string{"mods/a.jar": "alpha"}},
+		{"корневой jar", []string{"launcher.jar"}, map[string]string{"launcher.jar": "boot"}},
+		{"версии", []string{"versions/**"}, map[string]string{"versions/1.0/1.0.jar": "game"}},
+	}
+	for _, c := range cases {
+		cas, _ := newCAS(t)
+		root := writeTree(t, c.tree)
+		writeSettings(t, root, manifest.Settings{VerifyExclusion: c.exclusions})
+		_, err := manifest.NewBuilder(cas).Build(ctx, root, "test-pack", "1.0.0")
+		if err == nil {
+			t.Fatalf("%s: build must fail", c.name)
+		}
+		if !bytes.Contains([]byte(err.Error()), []byte("verifyExclusion")) {
+			t.Fatalf("%s: unexpected error: %v", c.name, err)
+		}
+	}
+}
+
+func TestBuildRejectsBrokenGroupPatterns(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name       string
+		exclusions []string
+		verifies   []string
+	}{
+		{"дубликат", []string{"mods/.index/", "mods/.index/"}, nil},
+		{"подъём", []string{"a/../b/"}, nil},
+		{"абсолютный", []string{"/mods/"}, nil},
+		{"клиентское состояние", []string{".laminara/"}, nil},
+		{"пустой verify", nil, []string{""}},
+	}
+	for _, c := range cases {
+		cas, _ := newCAS(t)
+		root := writeTree(t, map[string]string{"mods/a.jar": "alpha"})
+		writeSettings(t, root, manifest.Settings{VerifyExclusion: c.exclusions, LiveVerify: c.verifies})
+		_, err := manifest.NewBuilder(cas).Build(ctx, root, "test-pack", "1.0.0")
+		if err == nil {
+			t.Fatalf("%s: build must fail", c.name)
+		}
+	}
+}
+
+func TestDirectoryHintsMirrorEmptyVerifyFolders(t *testing.T) {
+	ctx := context.Background()
+	cas, _ := newCAS(t)
+	root := writeTree(t, map[string]string{
+		"mods/a.jar":             "alpha",
+		"mods/nested/deep/t.txt": "deep",
+	})
+	for _, dir := range []string{
+		"mods/пустая",
+		"mods/nested/пустая",
+		"mods/nested/deep/пустая",
+		"tech/пустая",
+		"свободная",
+	} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(dir)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSettings(t, root, manifest.Settings{
+		VerifyExclusion: []string{"tech/"},
+		LiveVerify:    []string{"mods/"},
+	})
+	built, err := manifest.NewBuilder(cas).Build(ctx, root, "test-pack", "1.0.0")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	hints := map[string]bool{}
+	for _, hint := range built.DirectoryHints {
+		hints[hint] = true
+	}
+	for _, want := range []string{"mods/пустая", "mods/nested/пустая", "mods/nested/deep/пустая"} {
+		if !hints[want] {
+			t.Fatalf("пустая папка внутри verify-группы должна попасть в подсказки: %q, есть %v", want, built.DirectoryHints)
+		}
+	}
+	for _, foreign := range []string{"tech/пустая", "свободная", "mods", "mods/nested", "mods/nested/deep"} {
+		if hints[foreign] {
+			t.Fatalf("лишняя подсказка %q: папка вне verify-группы либо непустая: %v", foreign, built.DirectoryHints)
+		}
+	}
+}
+
+func TestDirectoryHintsEmptyWithoutVerifyGroups(t *testing.T) {
+	ctx := context.Background()
+	cas, _ := newCAS(t)
+	root := writeTree(t, map[string]string{"mods/a.jar": "alpha"})
+	if err := os.MkdirAll(filepath.Join(root, "mods", "пустая"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeSettings(t, root, manifest.Settings{})
+	built, err := manifest.NewBuilder(cas).Build(ctx, root, "test-pack", "1.0.0")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	if len(built.DirectoryHints) != 0 {
+		t.Fatalf("без verify-групп подсказок быть не должно: %v", built.DirectoryHints)
+	}
+}

@@ -1,3 +1,5 @@
+pub mod guard;
+pub mod lifecycle;
 pub mod profile;
 
 use std::io::Read;
@@ -18,6 +20,10 @@ pub struct LaunchInputs<'a> {
     pub natives_dir: &'a Path,
     pub yggdrasil_root: &'a str,
     pub authlib_jar: &'a Path,
+    /// Разложенный сторож (агент вшит в лаунчер, распакован в профиль).
+    pub guard_agent: Option<&'a guard::GuardAgent>,
+    /// Переключатели сторожа из конфига лаунчера.
+    pub guard: crate::config::GuardSettings,
     pub prefetch_b64: &'a str,
     pub session: &'a GameSession,
     pub jvm_tuning: &'a [String],
@@ -87,10 +93,13 @@ pub(crate) fn game_command(input: &LaunchInputs) -> Result<tokio::process::Comma
         java_bin: &java_bin,
         natives_dir: &natives_dir,
         authlib_jar: &authlib_jar,
+        guard: input.guard.clone(),
         ..*input
     });
     let mut command = crate::process::async_command(&argv[0]);
     command.args(&argv[1..]).current_dir(game_dir);
+    // Игра не переживает лаунчер: ни закрытие окна, ни панику, ни SIGKILL.
+    lifecycle::configure(&mut command);
     Ok(command)
 }
 
@@ -120,6 +129,13 @@ pub fn build_argv(input: &LaunchInputs) -> Vec<String> {
         input.client_version
     ));
     argv.extend(input.jvm_tuning.iter().cloned());
+    // Чужой агент к живой игре не подцепится: Attach API закрыт.
+    // Свои агенты (authlib-injector) это не задевает — они грузятся со стартом.
+    // Attach и агент вырубаются конфигом лаунчера (guard.disableAttach /
+    // guard.agent) — без пересборки.
+    if input.guard.disable_attach {
+        argv.push("-XX:+DisableAttachMechanism".into());
+    }
 
     argv.push(format!(
         "-javaagent:{}={}",
@@ -132,7 +148,7 @@ pub fn build_argv(input: &LaunchInputs) -> Vec<String> {
         input.prefetch_b64
     ));
 
-    let classpath = input
+    let classpath_files: Vec<String> = input
         .extras
         .classpath_first
         .iter()
@@ -140,10 +156,24 @@ pub fn build_argv(input: &LaunchInputs) -> Vec<String> {
         .chain(input.extras.classpath.iter())
         .filter(|entry| !excluded(entry, &input.extras.classpath_exclude))
         .map(|entry| join(entry))
-        .collect::<Vec<_>>()
-        .join(sep);
+        .collect();
+    let classpath = classpath_files.join(sep);
     argv.push("-cp".into());
     argv.push(classpath);
+
+    // 4-й уровень защиты: сторож классов вшит в лаунчер, раскладывается
+    // в libraries/laminara/guard/ профиля и регистрируется в полученном
+    // манифесте (см. guard::manifest_entry). Живой контроль целостности
+    // следит за бинарем как за любым файлом библиотек.
+    if input.guard.agent {
+        if let Some(agent) = input.guard_agent {
+            argv.push(format!(
+                "-agentpath:{}=port={},mode=enforce",
+                agent.path.to_string_lossy(),
+                agent.port
+            ));
+        }
+    }
 
     for arg in profile.jvm_args.iter().chain(input.extras.jvm_args.iter()) {
         argv.push(substitute(arg, &dirs, sep, &version));
@@ -398,6 +428,8 @@ mod tests {
             natives_dir: &paths.natives,
             yggdrasil_root: "https://eu-1.example.net/yggdrasil/",
             authlib_jar: &paths.jar,
+            guard_agent: None,
+            guard: crate::config::GuardSettings::default(),
             prefetch_b64: "PREFETCH",
             session,
             jvm_tuning: tuning,
@@ -684,6 +716,8 @@ mod boot {
             natives_dir: &natives,
             yggdrasil_root: "http://127.0.0.1:1/yggdrasil/",
             authlib_jar: &root.join("authlib-injector.jar"),
+            guard_agent: None,
+            guard: crate::config::GuardSettings::default(),
             prefetch_b64: "",
             session: &session,
             jvm_tuning: &["-Xmx2G".to_string()],

@@ -101,6 +101,18 @@ func writeInstalledProfile(t *testing.T, root, platformKey, install string) {
 	if err := os.WriteFile(filepath.Join(root, "mods", "a.jar"), []byte("mod-bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	guardName := "laminara-guard.so"
+	if strings.Contains(platformKey, "windows") {
+		guardName = "laminara-guard.dll"
+	} else if strings.Contains(platformKey, "mac") {
+		guardName = "liblaminara_guard.dylib"
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "libraries", "laminara", "guard"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "libraries", "laminara", "guard", guardName), []byte("guard"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func writeBuildSettings(t *testing.T, root string, settings manifest.Settings) {
