@@ -30,3 +30,5 @@ dist/
 /client/core/src/launch/guard-bin/
 
 /client/launcher/client-config.json
+
+signing.key
